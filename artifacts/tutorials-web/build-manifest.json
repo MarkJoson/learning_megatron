@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "source": "Megatron-Core core_v0.10.0",
+  "files": {
+    "tutorials/01-data-product.md": "0187ae714282fee771c3471f2406c558260866e2f697bf63a2f8a8e40a57e1cd",
+    "tutorials/02-single-gpu-trainer.md": "8b1ab6e5d0cf6df22bd056b1a7411af12cdcd7c1a4938d2587fd7885f7802927",
+    "tutorials/03-eight-gpu-parallelism.md": "255f0931263baf712394b2e9d7be137e9fefc3514e96bf5b81012c3bef591f39",
+    "tutorials/04-model-plugins.md": "c181b24609404794af369f1daf9a12cb3cce1cb2af65f0ea8e4be8aaf85d25da",
+    "tutorials/05-checkpoint-recovery.md": "cc1c4bf72f6e46634e8170f1f0643fe7e856be1672a52553e60cd2bca4644218",
+    "tutorials/06-inference-export.md": "dceafce409a0254be37a515efdf9c7c2c46033b57d87f6eb84c43372243f0a8d",
+    "tutorials/web/build.py": "fb52cf3b3b3488cea8bd0f94349e6f8acf0d1f163cfc60a315851495fe8f8392",
+    "tutorials/web/assets/styles.css": "eeac5d0e1c59d1436622d3087b759ecf7a47539e92cc4ffd2812e5e832c777b7",
+    "tutorials/web/assets/app.js": "2e421d61da542eb663e57c03ac2e0d6350200331721841e1b6d8f017d69cdb03"
+  }
+}

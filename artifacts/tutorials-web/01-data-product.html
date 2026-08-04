@@ -1,0 +1,336 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="description" content="环境镜像首次下载/编译不计时；数据下载计时。 最终产物：版本可追溯的中文语料、8K tokenizer、MCore `.bin/.idx`、真实 GPTDataset batch。更重要的 产物是一种排查能力：面对异常 loss，你能从 batch 一直追问到原始文章，而不是先怀疑模型。">
+    <meta name="theme-color" content="#0b1020">
+    <title>教程 1：追踪一条中文维基文本，直到它成为训练样本 · Learning Megatron</title>
+    <link rel="stylesheet" href="assets/styles.css">
+    <script>
+      (() => {
+        const saved = localStorage.getItem('mcore-theme');
+        const dark = window.matchMedia('(prefers-color-scheme: dark)').matches;
+        document.documentElement.dataset.theme = saved || (dark ? 'dark' : 'light');
+      })();
+    </script>
+    </head>
+<body data-page="lesson" data-lesson="1">
+  <div class="reading-progress" aria-hidden="true"><span></span></div>
+  
+    <header class="topbar">
+      <a class="brand" href="index.html" aria-label="Learning Megatron 首页">
+        <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>
+        <span><strong>Learning Megatron</strong><small>CORE v0.10 · 中文实践教程</small></span>
+      </a>
+      <div class="topbar-actions">
+        <button class="icon-button search-trigger" type="button" aria-label="搜索教程">
+          <span aria-hidden="true">⌕</span><kbd>/</kbd>
+        </button>
+        <button class="icon-button theme-toggle" type="button" aria-label="切换深浅色主题">
+          <span class="sun" aria-hidden="true">☼</span><span class="moon" aria-hidden="true">☾</span>
+        </button>
+        <button class="icon-button menu-toggle" type="button" aria-label="打开课程导航" aria-expanded="false">
+          <span aria-hidden="true">☰</span>
+        </button>
+      </div>
+    </header>
+    
+  <div class="site-shell">
+    <aside class="course-sidebar">
+      <div class="course-overview">
+        <a href="index.html">六次源码探索</a>
+        <span><b class="completed-count">0</b> / 6 已完成</span>
+      </div>
+      <nav class="lesson-list" aria-label="教程列表"><a class="lesson-link is-active" data-lesson="1" href="01-data-product.html"><span class="lesson-number">01</span><span class="lesson-link-copy"><small>DATA PIPELINE</small><strong>一个训练样本凭什么可复现、可解释？</strong></span><span class="lesson-state" aria-hidden="true"></span></a>
+<a class="lesson-link" data-lesson="2" href="02-single-gpu-trainer.html"><span class="lesson-number">02</span><span class="lesson-link-copy"><small>TRAINING LOOP</small><strong>forward、backward 与更新究竟由谁控制？</strong></span><span class="lesson-state" aria-hidden="true"></span></a>
+<a class="lesson-link" data-lesson="3" href="03-eight-gpu-parallelism.html"><span class="lesson-number">03</span><span class="lesson-link-copy"><small>PARALLELISM</small><strong>八张 GPU 应该切开什么？</strong></span><span class="lesson-state" aria-hidden="true"></span></a>
+<a class="lesson-link" data-lesson="4" href="04-model-plugins.html"><span class="lesson-number">04</span><span class="lesson-link-copy"><small>MODEL ARCHITECTURE</small><strong>怎样改模型而不复制整座 Transformer？</strong></span><span class="lesson-state" aria-hidden="true"></span></a>
+<a class="lesson-link" data-lesson="5" href="05-checkpoint-recovery.html"><span class="lesson-number">05</span><span class="lesson-link-copy"><small>RESILIENCE</small><strong>怎样证明故障后的第 18 步还是同一步？</strong></span><span class="lesson-state" aria-hidden="true"></span></a>
+<a class="lesson-link" data-lesson="6" href="06-inference-export.html"><span class="lesson-number">06</span><span class="lesson-link-copy"><small>DEPLOYMENT</small><strong>模型换了执行形态后还是同一个模型吗？</strong></span><span class="lesson-state" aria-hidden="true"></span></a></nav>
+      <div class="source-card">
+        <small>固定源码</small>
+        <strong>Megatron-Core v0.10</strong>
+        <code>7ee599a2</code>
+      </div>
+    </aside>
+    <main class="article-main">
+      <article class="tutorial-article">
+        <header class="article-hero">
+          <div class="article-kicker"><span>教程 01</span><b>DATA PIPELINE</b></div>
+          <h1>追踪一条中文维基文本，直到它成为训练样本</h1>
+          <p>环境镜像首次下载/编译不计时；数据下载计时。 最终产物：版本可追溯的中文语料、8K tokenizer、MCore `.bin/.idx`、真实 GPTDataset batch。更重要的 产物是一种排查能力：面对异常 loss，你能从 batch 一直追问到原始文章，而不是先怀疑模型。</p>
+          <div class="article-meta">
+            <span>◷ 7.25 小时</span>
+            <span>⌁ 本机</span>
+            <span>实跑证据已验证</span>
+          </div>
+          <div class="tag-list"><span>IndexedDataset</span><span>GPTDataset</span><span>Tokenizer</span><span>RETRO</span></div>
+        </header>
+        <div class="article-body"><h2 id="0-loss-30">0. 从一次“模型没有改，loss 却变了”的事故开始（30 分钟）</h2>
+<p>设想你昨天和同事都从同一个 commit 启动训练，也都写了 <code>seed=1234</code>。你的首步 loss 是 8.9，
+同事却是 9.3。你们反复检查模型参数，最后发现一台机器下载了更新后的语料，另一台 tokenizer
+把 <code>&lt;mask&gt;</code> 当成了未知词。随机种子没有撒谎；它只是从未承诺固定这些东西。</p>
+<p>这就是第一课不先写模型的理由。我们要调查的问题不是“怎样把文本转成 <code>.bin/.idx</code>”，而是：
+<strong>一个训练样本究竟凭什么可以被复现和解释？</strong> 接下来的每个文件都是这个问题的一部分证据。
+我们会选中一篇真实文章，跟着它经历规范化、分词、磁盘索引和样本切片，直到它成为
+<code>tokens/labels/loss_mask</code>。走完以后，你应当能回答三个没有捷径的问题：这个 token 来自哪篇
+文章，哪个版本的 tokenizer 产生了它，以及为什么它在这个位置参与 loss。</p>
+<p>先确认实验环境能承载这条调查链：</p>
+<div class="highlight"><pre><span></span><code>./tutorials/environment/run_local.sh<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>python<span class="w"> </span>tutorials/environment/preflight.py<span class="w"> </span>--stack<span class="w"> </span>train
+</code></pre></div>
+
+<p>这条命令不是教程的第一个“任务”，而是排除一个无趣的解释：如果 CUDA、SentencePiece 或
+FAISS 根本不可用，后面的异常就没有分析价值。只想理解代码时可用 8 篇内置 fixture；本教程
+给出的观察数字来自固定 revision 的真实中文维基数据。</p>
+<h2 id="1-45">1. 先想象样本，再去源码中寻找它（45 分钟）</h2>
+<p>先选一篇短文章，写下你认为训练器最终至少需要保存的三类信息。正文 token 显然要保存；但若
+只有一条连续的整数流，系统怎样知道文章在哪里结束？若从中间截出 128 个 token，标签又从哪里
+来？先保留这两个疑问，不急着看答案。</p>
+<p>源码航标从 <code>megatron/core/datasets/indexed_dataset.py::IndexedDatasetBuilder</code> 开始，再跟到
+<code>gpt_dataset.py::GPTDataset.__getitem__</code> 和
+<code>blended_megatron_dataset_builder.py::BlendedMegatronDatasetBuilder.build</code>。</p>
+<p>此时再看三个角色会更容易理解：</p>
+<ol>
+<li><code>megatron/core/datasets/indexed_dataset.py</code>：磁盘上的 <code>.idx</code> 保存长度、偏移和文档边界，
+   <code>.bin</code> 保存连续 token。</li>
+<li><code>megatron/core/datasets/gpt_dataset.py</code>：把文档映射为固定长度的 tokens、labels、mask 和
+   position IDs。</li>
+<li><code>megatron/core/datasets/blended_megatron_dataset_builder.py</code>：决定哪些 rank 构建并共享索引。</li>
+</ol>
+<p>不要把它们记成三个文件名。把下面的数据流当作一个待证猜想：左边保存“内容身份”，中间保存
+“可随机访问的 token”，右边制造“这一步训练所需的视图”。在 CodeGraph 中展开
+<code>IndexedDatasetBuilder</code> 后，找出每次形态变化发生的位置：</p>
+<div class="highlight"><pre><span></span><code>Hugging Face row -&gt; normalized JSONL -&gt; SentencePiece IDs
+                   -&gt; IndexedDatasetBuilder -&gt; .bin + .idx
+                   -&gt; GPTDataset -&gt; tokens/labels/loss_mask/position_ids/attention_mask
+</code></pre></div>
+
+<p>现在可以回答第一个疑问了：<code>document_indices</code> 是累积的序列边界，因此长度应为文档数加一；
+它不是原始 Wikipedia ID。内容身份会留在 manifest，计算布局会进入 <code>.idx</code>。刻意分开两者，
+让我们既能改变磁盘布局，又不丢失文章来源。</p>
+<h2 id="2-seed75">2. 为什么“同一个 seed”仍可能得到不同语料（75 分钟）</h2>
+<p>先做一个预测：如果上游 Wikipedia 明天增加了一篇文章，而我们仍用同一个随机种子抽取 4096
+篇，结果会不会改变？答案取决于抽样发生在什么集合、按什么顺序进行。仅固定 seed 并没有固定
+候选集合，也没有固定数据版本。</p>
+<p>因此本实验固定四件彼此不同的东西：数据集、配置、revision 和选择规则。</p>
+<div class="highlight"><pre><span></span><code><span class="n">DATASET_ID</span> <span class="o">=</span> <span class="s2">&quot;wikimedia/wikipedia&quot;</span>
+<span class="n">DATASET_CONFIG</span> <span class="o">=</span> <span class="s2">&quot;20231101.zh&quot;</span>
+<span class="n">DATASET_REVISION</span> <span class="o">=</span> <span class="s2">&quot;b04c8d1ceb2f5cd4588862100d08de323dccfbaa&quot;</span>
+<span class="n">SELECTION_SEED</span> <span class="o">=</span> <span class="mi">20260803</span>
+</code></pre></div>
+
+<p>在工作副本的 <code>mcore_lab/data.py</code> 中加入规范化和稳定排序。下面是本步骤的完整逻辑：</p>
+<div class="code-context">
+<span class="code-path">tutorials/labs/common/mcore_lab/data.py</span>
+<span class="code-step">step · normalize-and-select</span>
+</div>
+
+<div class="highlight"><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">normalize_text</span><span class="p">(</span><span class="n">text</span><span class="p">:</span> <span class="nb">str</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">str</span><span class="p">:</span>
+    <span class="n">lines</span> <span class="o">=</span> <span class="p">(</span><span class="s2">&quot; &quot;</span><span class="o">.</span><span class="n">join</span><span class="p">(</span><span class="n">line</span><span class="o">.</span><span class="n">split</span><span class="p">())</span> <span class="k">for</span> <span class="n">line</span> <span class="ow">in</span> <span class="n">unicodedata</span><span class="o">.</span><span class="n">normalize</span><span class="p">(</span><span class="s2">&quot;NFKC&quot;</span><span class="p">,</span> <span class="n">text</span><span class="p">)</span><span class="o">.</span><span class="n">splitlines</span><span class="p">())</span>
+    <span class="k">return</span> <span class="s2">&quot;</span><span class="se">\n</span><span class="s2">&quot;</span><span class="o">.</span><span class="n">join</span><span class="p">(</span><span class="n">line</span> <span class="k">for</span> <span class="n">line</span> <span class="ow">in</span> <span class="n">lines</span> <span class="k">if</span> <span class="n">line</span><span class="p">)</span><span class="o">.</span><span class="n">strip</span><span class="p">()</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">stable_score</span><span class="p">(</span><span class="n">document_id</span><span class="p">:</span> <span class="nb">str</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">str</span><span class="p">:</span>
+    <span class="k">return</span> <span class="n">hashlib</span><span class="o">.</span><span class="n">sha256</span><span class="p">(</span><span class="sa">f</span><span class="s2">&quot;</span><span class="si">{</span><span class="n">SELECTION_SEED</span><span class="si">}</span><span class="s2">:</span><span class="si">{</span><span class="n">document_id</span><span class="si">}</span><span class="s2">&quot;</span><span class="o">.</span><span class="n">encode</span><span class="p">())</span><span class="o">.</span><span class="n">hexdigest</span><span class="p">()</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">split_for_id</span><span class="p">(</span><span class="n">document_id</span><span class="p">:</span> <span class="nb">str</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">str</span><span class="p">:</span>
+    <span class="n">bucket</span> <span class="o">=</span> <span class="nb">int</span><span class="p">(</span><span class="n">hashlib</span><span class="o">.</span><span class="n">sha256</span><span class="p">(</span><span class="n">document_id</span><span class="o">.</span><span class="n">encode</span><span class="p">())</span><span class="o">.</span><span class="n">hexdigest</span><span class="p">()[:</span><span class="mi">8</span><span class="p">],</span> <span class="mi">16</span><span class="p">)</span> <span class="o">%</span> <span class="mi">100</span>
+    <span class="k">return</span> <span class="s2">&quot;train&quot;</span> <span class="k">if</span> <span class="n">bucket</span> <span class="o">&lt;</span> <span class="mi">90</span> <span class="k">else</span> <span class="s2">&quot;validation&quot;</span> <span class="k">if</span> <span class="n">bucket</span> <span class="o">&lt;</span> <span class="mi">95</span> <span class="k">else</span> <span class="s2">&quot;test&quot;</span>
+</code></pre></div>
+
+<p>这里的 <code>stable_score</code> 不是为了“更随机”，而是让文章的选择只依赖稳定 ID。不要调用没有
+revision 的 <code>load_dataset</code>。先稳定读取 8192 篇符合长度限制的文章，再按
+<code>stable_score</code> 取 4096 篇；manifest 为每篇保存 <code>id/url/split/text_sha256</code>。这样即使后续
+代码把 JSONL 重新排序，也能检测内容是否改变。</p>
+<div class="highlight"><pre><span></span><code>./tutorials/environment/run_local.sh<span class="w"> </span>python<span class="w"> </span>-m<span class="w"> </span>mcore_lab.data<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--data-dir<span class="w"> </span>tutorials/data/wiki-zh<span class="w"> </span>sample<span class="w"> </span>--max-docs<span class="w"> </span><span class="m">4096</span><span class="w"> </span>--scan-docs<span class="w"> </span><span class="m">8192</span>
+
+python<span class="w"> </span>-<span class="w"> </span><span class="s">&lt;&lt;&#39;PY&#39;</span>
+<span class="s">import json</span>
+<span class="s">from pathlib import Path</span>
+<span class="s">m = json.loads(Path(&quot;tutorials/data/wiki-zh/manifest.json&quot;).read_text())</span>
+<span class="s">print(m[&quot;dataset&quot;], m[&quot;config&quot;], m[&quot;revision&quot;], len(m[&quot;documents&quot;]))</span>
+<span class="s">print({row[&quot;split&quot;] for row in m[&quot;documents&quot;]})</span>
+<span class="s">PY</span>
+</code></pre></div>
+
+<p>实跑得到 4096 篇文章，后续共编码出 14,412,326 个 token。不要只是核对这个数字；任选一个
+manifest 条目，重新计算 <code>text_sha256</code>，再修改一处空白并重算。你会看到“人眼看来还是同一篇
+文章”和“训练输入逐字节相同”是两种不同的承诺。manifest 里的许可字段与 URL 则回答另一个
+问题：为什么一份可训练的纯文本还不是一个可交付的数据产品？</p>
+<h2 id="3-tokenizer-60">3. Tokenizer 不是预处理工具，而是模型输入契约（60 分钟）</h2>
+<p>一句中文进入模型后不会再保留“字”或“词”的边界，只剩整数。先写下你认为下面这句话会被切成
+多少段：<code>张量并行不是数据并行</code>。答案不重要；重要的是等会儿比较实际切分时，你会注意到词表
+学到了什么，而不是只看到一串 ID。</p>
+<p>向 <code>train_tokenizer</code> 加入以下完整训练参数：</p>
+<div class="code-context">
+<span class="code-path">tutorials/labs/common/mcore_lab/data.py</span>
+<span class="code-step">step · train-tokenizer</span>
+</div>
+
+<div class="highlight"><pre><span></span><code><span class="n">spm</span><span class="o">.</span><span class="n">SentencePieceTrainer</span><span class="o">.</span><span class="n">train</span><span class="p">(</span>
+    <span class="nb">input</span><span class="o">=</span><span class="nb">str</span><span class="p">(</span><span class="n">data_dir</span> <span class="o">/</span> <span class="s2">&quot;tokenizer-corpus.txt&quot;</span><span class="p">),</span>
+    <span class="n">model_prefix</span><span class="o">=</span><span class="nb">str</span><span class="p">(</span><span class="n">data_dir</span> <span class="o">/</span> <span class="s2">&quot;mcore_zh&quot;</span><span class="p">),</span>
+    <span class="n">vocab_size</span><span class="o">=</span><span class="mi">8000</span><span class="p">,</span>
+    <span class="n">model_type</span><span class="o">=</span><span class="s2">&quot;bpe&quot;</span><span class="p">,</span>
+    <span class="n">character_coverage</span><span class="o">=</span><span class="mf">0.9995</span><span class="p">,</span>
+    <span class="n">shuffle_input_sentence</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span>
+    <span class="n">input_sentence_size</span><span class="o">=</span><span class="mi">0</span><span class="p">,</span>
+    <span class="n">pad_id</span><span class="o">=</span><span class="mi">0</span><span class="p">,</span>
+    <span class="n">bos_id</span><span class="o">=</span><span class="mi">1</span><span class="p">,</span>
+    <span class="n">eos_id</span><span class="o">=</span><span class="mi">2</span><span class="p">,</span>
+    <span class="n">unk_id</span><span class="o">=</span><span class="mi">3</span><span class="p">,</span>
+    <span class="n">user_defined_symbols</span><span class="o">=</span><span class="p">[</span><span class="s2">&quot;&lt;mask&gt;&quot;</span><span class="p">],</span>
+    <span class="n">hard_vocab_limit</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span>
+<span class="p">)</span>
+</code></pre></div>
+
+<p>然后实现 <code>SentencePieceMegatronTokenizer</code>。这里最值得理解的并非 adapter 写法，而是特殊词元
+的含义必须跨越数据和模型两个世界：<code>pad</code> 不应制造 loss，<code>eod</code> 标记文档边界，<code>mask</code> 必须真的
+有词表项。本项目令 <code>eod == eos</code>，这是显式设计选择，不是可以散落在代码里的魔法数字。</p>
+<div class="highlight"><pre><span></span><code>./tutorials/environment/run_local.sh<span class="w"> </span>python<span class="w"> </span>-m<span class="w"> </span>mcore_lab.data<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--data-dir<span class="w"> </span>tutorials/data/wiki-zh<span class="w"> </span>train-tokenizer<span class="w"> </span>--vocab-size<span class="w"> </span><span class="m">8000</span>
+</code></pre></div>
+
+<p>现在编码刚才那句话，比较预测的段数、实际 piece 和解码结果。再编码 <code>&lt;mask&gt;</code>：如果它变成
+<code>&lt;unk&gt;</code>，训练仍可能运行，但掩码任务的语义已经丢了。这类“输出形状正确、含义错误”的问题，
+正是 tokenizer 必须被当作契约的原因。</p>
+<h2 id="4-75">4. 一条整数流如何重新拥有“文章边界”（75 分钟）</h2>
+<p><code>.bin</code> 可以想成一本把所有文章页码撕掉后连在一起的书，<code>.idx</code> 则负责恢复目录。每篇文章作为
+一个 document、一个 sequence，并在末尾追加 EOD：</p>
+<div class="code-context">
+<span class="code-path">tutorials/labs/common/mcore_lab/data.py</span>
+<span class="code-step">step · build-index</span>
+</div>
+
+<div class="highlight"><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">build_index</span><span class="p">(</span><span class="n">data_dir</span><span class="p">:</span> <span class="n">Path</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Path</span><span class="p">:</span>
+    <span class="n">tokenizer</span> <span class="o">=</span> <span class="n">SentencePieceMegatronTokenizer</span><span class="p">(</span><span class="n">data_dir</span> <span class="o">/</span> <span class="s2">&quot;mcore_zh.model&quot;</span><span class="p">)</span>
+    <span class="n">prefix</span> <span class="o">=</span> <span class="n">data_dir</span> <span class="o">/</span> <span class="s2">&quot;wikipedia_zh_text_document&quot;</span>
+    <span class="n">builder</span> <span class="o">=</span> <span class="n">IndexedDatasetBuilder</span><span class="p">(</span><span class="n">get_bin_path</span><span class="p">(</span><span class="nb">str</span><span class="p">(</span><span class="n">prefix</span><span class="p">)),</span> <span class="n">dtype</span><span class="o">=</span><span class="n">np</span><span class="o">.</span><span class="n">int32</span><span class="p">)</span>
+    <span class="k">for</span> <span class="n">row</span> <span class="ow">in</span> <span class="n">iter_jsonl</span><span class="p">(</span><span class="n">data_dir</span> <span class="o">/</span> <span class="s2">&quot;wikipedia-zh.jsonl&quot;</span><span class="p">):</span>
+        <span class="n">ids</span> <span class="o">=</span> <span class="n">tokenizer</span><span class="o">.</span><span class="n">tokenize</span><span class="p">(</span><span class="n">row</span><span class="p">[</span><span class="s2">&quot;title&quot;</span><span class="p">]</span> <span class="o">+</span> <span class="s2">&quot;</span><span class="se">\n</span><span class="s2">&quot;</span> <span class="o">+</span> <span class="n">row</span><span class="p">[</span><span class="s2">&quot;text&quot;</span><span class="p">])</span><span class="o">.</span><span class="n">tolist</span><span class="p">()</span>
+        <span class="n">ids</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">tokenizer</span><span class="o">.</span><span class="n">eod</span><span class="p">)</span>
+        <span class="n">builder</span><span class="o">.</span><span class="n">add_document</span><span class="p">(</span><span class="n">torch</span><span class="o">.</span><span class="n">tensor</span><span class="p">(</span><span class="n">ids</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">int64</span><span class="p">),</span> <span class="p">[</span><span class="nb">len</span><span class="p">(</span><span class="n">ids</span><span class="p">)])</span>
+    <span class="n">builder</span><span class="o">.</span><span class="n">finalize</span><span class="p">(</span><span class="n">get_idx_path</span><span class="p">(</span><span class="nb">str</span><span class="p">(</span><span class="n">prefix</span><span class="p">)))</span>
+    <span class="k">return</span> <span class="n">prefix</span>
+</code></pre></div>
+
+<div class="highlight"><pre><span></span><code>./tutorials/environment/run_local.sh<span class="w"> </span>python<span class="w"> </span>-m<span class="w"> </span>mcore_lab.data<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--data-dir<span class="w"> </span>tutorials/data/wiki-zh<span class="w"> </span>build-index
+</code></pre></div>
+
+<p>在运行故障实验前，先画出 3 篇文章时预期的 <code>document_indices</code>。如果忘记 <code>add_document</code> 而只
+调用 <code>add_item</code>，但从不 <code>end_document</code>，token 仍会出现在 <code>.bin</code>；丢失的是“哪些 sequence
+属于同一文档”。reader 的断言不是繁琐限制，而是在阻止一份不可解释的数据悄悄进入训练。</p>
+<h2 id="5-129-token-128-60">5. 为什么 129 个 token 只能产生 128 个训练位置（60 分钟）</h2>
+<p>语言模型在位置 <em>i</em> 看见 token <em>i</em>，预测 token <em>i+1</em>。因此在看实现前先预测：长度为 128 的
+<code>tokens</code> 和 <code>labels</code>，底层至少要取多少个 token？答案是 129。这个简单的错一位关系，是许多
+“loss 正常下降但训练目标错误”事故的源头。</p>
+<p>先执行严格往返：JSONL 第一篇重新 tokenize 后必须与 <code>IndexedDataset[0]</code> 逐 token 相等；
+文档边界必须为 <code>[0, 1, ..., 4096]</code>。</p>
+<p>再创建真实配置：</p>
+<div class="code-context">
+<span class="code-path">tutorials/labs/common/mcore_lab/data.py</span>
+<span class="code-step">step · gpt-dataset-config</span>
+</div>
+
+<div class="highlight"><pre><span></span><code><span class="n">config</span> <span class="o">=</span> <span class="n">GPTDatasetConfig</span><span class="p">(</span>
+    <span class="n">random_seed</span><span class="o">=</span><span class="n">SELECTION_SEED</span><span class="p">,</span>
+    <span class="n">sequence_length</span><span class="o">=</span><span class="mi">128</span><span class="p">,</span>
+    <span class="n">blend</span><span class="o">=</span><span class="p">([</span><span class="nb">str</span><span class="p">(</span><span class="n">prefix</span><span class="p">)],</span> <span class="kc">None</span><span class="p">),</span>
+    <span class="n">split</span><span class="o">=</span><span class="s2">&quot;90,5,5&quot;</span><span class="p">,</span>
+    <span class="n">path_to_cache</span><span class="o">=</span><span class="nb">str</span><span class="p">(</span><span class="n">data_dir</span> <span class="o">/</span> <span class="s2">&quot;gpt-cache&quot;</span><span class="p">),</span>
+    <span class="n">tokenizer</span><span class="o">=</span><span class="n">tokenizer</span><span class="p">,</span>
+    <span class="n">reset_position_ids</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span>
+    <span class="n">reset_attention_mask</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span>
+    <span class="n">eod_mask_loss</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span>
+    <span class="n">create_attention_mask</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span>
+<span class="p">)</span>
+<span class="n">train</span><span class="p">,</span> <span class="n">validation</span><span class="p">,</span> <span class="n">test</span> <span class="o">=</span> <span class="n">BlendedMegatronDatasetBuilder</span><span class="p">(</span>
+    <span class="n">GPTDataset</span><span class="p">,</span> <span class="p">[</span><span class="mi">32</span><span class="p">,</span> <span class="mi">4</span><span class="p">,</span> <span class="mi">4</span><span class="p">],</span> <span class="k">lambda</span><span class="p">:</span> <span class="kc">True</span><span class="p">,</span> <span class="n">config</span>
+<span class="p">)</span><span class="o">.</span><span class="n">build</span><span class="p">()</span>
+</code></pre></div>
+
+<p>执行：</p>
+<div class="highlight"><pre><span></span><code>./tutorials/environment/run_local.sh<span class="w"> </span>python<span class="w"> </span>-m<span class="w"> </span>mcore_lab.data<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--data-dir<span class="w"> </span>tutorials/data/wiki-zh<span class="w"> </span>verify<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--evidence<span class="w"> </span>tutorials/runs/tutorial-01/run-manifest.json
+./tutorials/environment/run_local.sh<span class="w"> </span>python<span class="w"> </span>-m<span class="w"> </span>mcore_lab.data<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--data-dir<span class="w"> </span>tutorials/data/wiki-zh<span class="w"> </span>verify-gpt<span class="w"> </span>--sequence-length<span class="w"> </span><span class="m">128</span>
+</code></pre></div>
+
+<p>打开一个 sample，不要先读断言。自己找到 <code>tokens</code> 与 <code>labels</code> 第一个不符合错一位关系的位置；
+若没有，再检查 causal mask 中 <code>True</code> 的方向和 EOD 对应的 <code>loss_mask</code>。本配置
+<code>eod_mask_loss=False</code>，所以 EOD 参与 loss——这不是普遍真理，而是当前实验的选择。</p>
+<p>若实际样本跨越了两篇文章，不要把它当作索引损坏。<code>GPTDataset</code> 可以把多个文档拼成定长序列；
+真正需要追问的是 EOD 是否仍在、position ID 是否重置，以及这些行为是否与配置一致。此时再跑
+<code>verify</code> 与 <code>verify-gpt</code>，断言就成为对你推理的检验，而不是替你思考的答案。</p>
+<h2 id="6-45">6. 当“一个样本”不再只来自一篇纯文本（45 分钟）</h2>
+<ul>
+<li>复制索引为第二个前缀，用权重 <code>[0.7, 0.3]</code> 构建 blended dataset，统计前 1000 个样本来源。</li>
+<li>用 <code>IndexedDatasetBuilder(multimodal=True)</code> 分别写入 mode 0/1，观察 <code>.sequence_modes</code>。</li>
+<li>阅读 <code>datasets/retro</code>，用 32 个短 chunk 建一个 FAISS 邻居 fixture，确认查询不会返回自身。</li>
+</ul>
+<p>在动手前分别预测：0.7 权重是否意味着前 10 个样本必有 7 个来自第一个语料？mode 应附着于
+document 还是 sequence？最近邻检索为什么必须排除查询 chunk 自身？实际结果会迫使你区分
+长期比例与短窗口波动、内容与模态元数据、相似度最高与训练上有用。</p>
+<p>这三项使用小 fixture，不需要下载图片或完整 RETRO 语料，但调用真实 MCore builder 和真实
+FAISS 索引；教程 4 会把这些输入契约接到模型上。这里的目标不是一次掌握三个领域，而是看见
+同一数据抽象如何继续容纳更复杂的样本。</p>
+<h2 id="7-batch-45">7. 最终验收：你现在能从 batch 走回原文吗（45 分钟）</h2>
+<p>当你已经能预言每个中间产物的作用后，用完整脚本复现实验：</p>
+<div class="highlight"><pre><span></span><code>./tutorials/labs/tutorial-01/solution/run.sh<span class="w"> </span>full
+</code></pre></div>
+
+<p>脚本会确认以下事实，它们是实验的可复现底座：</p>
+<ul>
+<li>manifest 固定 4096 篇且所有内容 SHA256 可复算。</li>
+<li>tokenizer 特殊词元契约明确，中文编码/解码通过。</li>
+<li><code>.bin/.idx</code> 文档数、token 数和首文档逐 token 往返一致。</li>
+<li>GPTDataset 的 tokens、labels、mask 和 position IDs 断言通过。</li>
+<li><code>tutorials/runs/tutorial-01/run-manifest.json</code> 记录源码提交、命令、耗时和产物 hash。</li>
+</ul>
+<p>但脚本通过还不是本课的终点。任选一个 batch 中的 EOD，沿 sample index、<code>.idx</code>、manifest
+一直找到相邻的原始文章；然后假设首步 loss 突然变化，列出你会按什么顺序排除 revision、文本
+hash、tokenizer hash、文档边界和 sample cache。若你能在不重跑训练的情况下提出可证伪的
+判断，就已经不只是“会制作数据”，而是能独立修改清洗、切分或 tokenizer，并知道怎样证明
+修改没有悄悄改变别的语义。</p></div>
+        <section class="completion-card">
+          <span class="completion-icon" aria-hidden="true">✓</span>
+          <div><small>完成本篇后</small><h2>从 batch 追溯到原文，安全修改清洗、切分与 tokenizer。</h2></div>
+          <button class="complete-button" type="button" data-lesson="1">标记为已完成</button>
+        </section>
+        <nav class="page-turns" aria-label="上一篇和下一篇"><a class="page-turn previous" href="index.html"><small>返回</small><strong>← 学习路线</strong></a><a class="page-turn next" href="02-single-gpu-trainer.html"><small>下一篇</small><strong>forward、backward 与更新究竟由谁控制？ →</strong></a></nav>
+      </article>
+    </main>
+    <aside class="page-toc">
+      <strong>本篇目录</strong>
+      <nav><a class="toc-link level-2" href="#0-loss-30">0. 从一次“模型没有改，loss 却变了”的事故开始（30 分钟）</a>
+<a class="toc-link level-2" href="#1-45">1. 先想象样本，再去源码中寻找它（45 分钟）</a>
+<a class="toc-link level-2" href="#2-seed75">2. 为什么“同一个 seed”仍可能得到不同语料（75 分钟）</a>
+<a class="toc-link level-2" href="#3-tokenizer-60">3. Tokenizer 不是预处理工具，而是模型输入契约（60 分钟）</a>
+<a class="toc-link level-2" href="#4-75">4. 一条整数流如何重新拥有“文章边界”（75 分钟）</a>
+<a class="toc-link level-2" href="#5-129-token-128-60">5. 为什么 129 个 token 只能产生 128 个训练位置（60 分钟）</a>
+<a class="toc-link level-2" href="#6-45">6. 当“一个样本”不再只来自一篇纯文本（45 分钟）</a>
+<a class="toc-link level-2" href="#7-batch-45">7. 最终验收：你现在能从 batch 走回原文吗（45 分钟）</a></nav>
+      <a class="back-to-top" href="#">↑ 回到顶部</a>
+    </aside>
+  </div>
+  <div class="sidebar-scrim" aria-hidden="true"></div>
+  
+    <dialog class="search-dialog">
+      <div class="search-box">
+        <label for="site-search"><span aria-hidden="true">⌕</span><span class="sr-only">搜索教程</span></label>
+        <input id="site-search" type="search" autocomplete="off" placeholder="搜索概念、模块或问题…">
+        <button class="search-close" type="button" aria-label="关闭搜索">ESC</button>
+      </div>
+      <div class="search-hint">可以搜索 Router、checkpoint、TP、KV cache…</div>
+      <div class="search-results" aria-live="polite"></div>
+    </dialog>
+    
+  <script src="assets/app.js" defer></script>
+</body>
+</html>

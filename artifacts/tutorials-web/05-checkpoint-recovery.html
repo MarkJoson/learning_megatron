@@ -1,0 +1,288 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="description" content="从一次八卡故障出发，分清“文件写出来了”和“训练可继续”之间的距离；即使 topology 改变，也能恢复模型、optimizer、随机性和数据位置的全局语义。">
+    <meta name="theme-color" content="#0b1020">
+    <title>教程 5：Checkpoint 是一次关于“未来还能继续训练”的承诺 · Learning Megatron</title>
+    <link rel="stylesheet" href="assets/styles.css">
+    <script>
+      (() => {
+        const saved = localStorage.getItem('mcore-theme');
+        const dark = window.matchMedia('(prefers-color-scheme: dark)').matches;
+        document.documentElement.dataset.theme = saved || (dark ? 'dark' : 'light');
+      })();
+    </script>
+    </head>
+<body data-page="lesson" data-lesson="5">
+  <div class="reading-progress" aria-hidden="true"><span></span></div>
+  
+    <header class="topbar">
+      <a class="brand" href="index.html" aria-label="Learning Megatron 首页">
+        <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>
+        <span><strong>Learning Megatron</strong><small>CORE v0.10 · 中文实践教程</small></span>
+      </a>
+      <div class="topbar-actions">
+        <button class="icon-button search-trigger" type="button" aria-label="搜索教程">
+          <span aria-hidden="true">⌕</span><kbd>/</kbd>
+        </button>
+        <button class="icon-button theme-toggle" type="button" aria-label="切换深浅色主题">
+          <span class="sun" aria-hidden="true">☼</span><span class="moon" aria-hidden="true">☾</span>
+        </button>
+        <button class="icon-button menu-toggle" type="button" aria-label="打开课程导航" aria-expanded="false">
+          <span aria-hidden="true">☰</span>
+        </button>
+      </div>
+    </header>
+    
+  <div class="site-shell">
+    <aside class="course-sidebar">
+      <div class="course-overview">
+        <a href="index.html">六次源码探索</a>
+        <span><b class="completed-count">0</b> / 6 已完成</span>
+      </div>
+      <nav class="lesson-list" aria-label="教程列表"><a class="lesson-link" data-lesson="1" href="01-data-product.html"><span class="lesson-number">01</span><span class="lesson-link-copy"><small>DATA PIPELINE</small><strong>一个训练样本凭什么可复现、可解释？</strong></span><span class="lesson-state" aria-hidden="true"></span></a>
+<a class="lesson-link" data-lesson="2" href="02-single-gpu-trainer.html"><span class="lesson-number">02</span><span class="lesson-link-copy"><small>TRAINING LOOP</small><strong>forward、backward 与更新究竟由谁控制？</strong></span><span class="lesson-state" aria-hidden="true"></span></a>
+<a class="lesson-link" data-lesson="3" href="03-eight-gpu-parallelism.html"><span class="lesson-number">03</span><span class="lesson-link-copy"><small>PARALLELISM</small><strong>八张 GPU 应该切开什么？</strong></span><span class="lesson-state" aria-hidden="true"></span></a>
+<a class="lesson-link" data-lesson="4" href="04-model-plugins.html"><span class="lesson-number">04</span><span class="lesson-link-copy"><small>MODEL ARCHITECTURE</small><strong>怎样改模型而不复制整座 Transformer？</strong></span><span class="lesson-state" aria-hidden="true"></span></a>
+<a class="lesson-link is-active" data-lesson="5" href="05-checkpoint-recovery.html"><span class="lesson-number">05</span><span class="lesson-link-copy"><small>RESILIENCE</small><strong>怎样证明故障后的第 18 步还是同一步？</strong></span><span class="lesson-state" aria-hidden="true"></span></a>
+<a class="lesson-link" data-lesson="6" href="06-inference-export.html"><span class="lesson-number">06</span><span class="lesson-link-copy"><small>DEPLOYMENT</small><strong>模型换了执行形态后还是同一个模型吗？</strong></span><span class="lesson-state" aria-hidden="true"></span></a></nav>
+      <div class="source-card">
+        <small>固定源码</small>
+        <strong>Megatron-Core v0.10</strong>
+        <code>7ee599a2</code>
+      </div>
+    </aside>
+    <main class="article-main">
+      <article class="tutorial-article">
+        <header class="article-hero">
+          <div class="article-kicker"><span>教程 05</span><b>RESILIENCE</b></div>
+          <h1>Checkpoint 是一次关于“未来还能继续训练”的承诺</h1>
+          <p>从一次八卡故障出发，分清“文件写出来了”和“训练可继续”之间的距离；即使 topology 改变，也能恢复模型、optimizer、随机性和数据位置的全局语义。</p>
+          <div class="article-meta">
+            <span>◷ 8.5 小时</span>
+            <span>⌁ super · 8× RTX 4090</span>
+            <span>实跑证据已验证</span>
+          </div>
+          <div class="tag-list"><span>Dist Checkpoint</span><span>Async Save</span><span>Reshard</span><span>Rerun</span></div>
+        </header>
+        <div class="article-body"><h2 id="0-17-30">0. 凌晨三点，作业停在第 17 步（30 分钟）</h2>
+<p>设想 TP=2、PP=2、DP=2 的作业在第 17 步掉了一台机器。你看见 checkpoint 目录已经存在，于是
+换成 TP=1、PP=1、DP=8 重启。模型能够 load，但下一步 loss 与故障前对不上。问题可能不在参数：
+学习率走到了哪一步、下一个样本是谁、dropout 的随机状态，都决定“第 18 步”是否还是同一步。</p>
+<p>因此 checkpoint 不是一堆 tensor 文件，而是一项承诺：<strong>在一个可能不同的进程布局里，未来的
+训练行为仍能从同一个逻辑位置继续。</strong> TP/PP/EP 后没有任何 rank 拥有全部参数；distributed
+optimizer 后也没有 rank 拥有全部 optimizer state。我们必须描述本地碎片在全局 tensor 中的
+位置，以及哪些 rank 只是同一内容的副本。</p>
+<p>源码航标：<code>dist_checkpointing/mapping.py</code>、<code>serialization.py</code>、<code>strategies/torch.py</code>。阅读
+<code>ShardedTensor.from_rank_offsets</code> 时先带着一个问题：两个 rank 各自持有形状相同的 tensor，
+它们究竟是全局 tensor 的不同碎片，还是同一碎片的副本？sharding axis 与 replica axis 正是
+这两种语义的区别。</p>
+<h2 id="1-tensor60">1. 先用四个数字理解“全局 tensor”（60 分钟）</h2>
+<p>在 TP=2、PP=2、DP=2 上，每个 model-parallel rank 持有一个 1×1 tensor：</p>
+<div class="code-context">
+<span class="code-path">tutorials/labs/common/mcore_lab/checkpoint_lab.py</span>
+<span class="code-step">step · sharded-model-state</span>
+</div>
+
+<div class="highlight"><pre><span></span><code><span class="n">model_local</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">tensor</span><span class="p">([[</span><span class="mf">10.0</span> <span class="o">*</span> <span class="n">tp_rank</span> <span class="o">+</span> <span class="n">pp_rank</span><span class="p">]],</span> <span class="n">device</span><span class="o">=</span><span class="s2">&quot;cuda&quot;</span><span class="p">)</span>
+<span class="n">state</span> <span class="o">=</span> <span class="p">{</span>
+    <span class="s2">&quot;model&quot;</span><span class="p">:</span> <span class="n">ShardedTensor</span><span class="o">.</span><span class="n">from_rank_offsets</span><span class="p">(</span>
+        <span class="s2">&quot;model.weight&quot;</span><span class="p">,</span>
+        <span class="n">model_local</span><span class="p">,</span>
+        <span class="p">(</span><span class="mi">0</span><span class="p">,</span> <span class="n">tp_rank</span><span class="p">,</span> <span class="n">tp_size</span><span class="p">),</span>
+        <span class="p">(</span><span class="mi">1</span><span class="p">,</span> <span class="n">pp_rank</span><span class="p">,</span> <span class="n">pp_size</span><span class="p">),</span>
+        <span class="n">replica_id</span><span class="o">=</span><span class="n">dp_rank</span><span class="p">,</span>
+    <span class="p">)</span>
+<span class="p">}</span>
+</code></pre></div>
+
+<p>在看 load 结果前，先在纸上把四个局部值放回全局坐标。TP rank 控制第 0 轴，PP rank 控制第 1
+轴，因此得到 <code>[[0, 1], [10, 11]]</code>；DP rank 不产生新位置，只提供副本。</p>
+<p>现在故意把 <code>replica_id</code> 写成 global rank。每个文件仍可能成功落盘，局部 shape 也完全相同，
+但 access-integrity 会发现同一全局位置没有被描述成正确副本。这个失败让“分片”和“复制”的
+区别从术语变成可观察后果。</p>
+<h2 id="2-18-60">2. 参数恢复了，为什么第 18 步仍可能变掉（60 分钟）</h2>
+<p>optimizer moment 作为另一个 ShardedTensor；小型训练状态作为所有 rank 一致的 common state：</p>
+<div class="code-context">
+<span class="code-path">tutorials/labs/common/mcore_lab/checkpoint_lab.py</span>
+<span class="code-step">step · complete-training-state</span>
+</div>
+
+<div class="highlight"><pre><span></span><code><span class="n">state</span><span class="p">[</span><span class="s2">&quot;training_state&quot;</span><span class="p">]</span> <span class="o">=</span> <span class="p">{</span>
+    <span class="s2">&quot;iteration&quot;</span><span class="p">:</span> <span class="mi">17</span><span class="p">,</span>
+    <span class="s2">&quot;consumed_samples&quot;</span><span class="p">:</span> <span class="mi">544</span><span class="p">,</span>
+    <span class="s2">&quot;scheduler&quot;</span><span class="p">:</span> <span class="p">{</span><span class="s2">&quot;num_steps&quot;</span><span class="p">:</span> <span class="mi">17</span><span class="p">},</span>
+    <span class="s2">&quot;rng_seed&quot;</span><span class="p">:</span> <span class="mi">20260803</span><span class="p">,</span>
+<span class="p">}</span>
+</code></pre></div>
+
+<p>先预测四种缺失各会造成什么：没有 optimizer moment，更新方向怎样变化；scheduler 回到 0，
+学习率怎样变化；RNG 改变，dropout mask 是否相同；<code>consumed_samples</code> 丢失，下一个 batch 还是
+原来的第 18 步吗？这些状态有些只是小字典，却比最大的权重 shard 更能决定续训语义。</p>
+<p>随后在真实 GPT 上调用 <code>model.sharded_state_dict()</code>，列出 embedding、attention、MLP 的 key 与
+分片轴。教学 tensor 帮我们手算坐标，真实模型则检验这套语言能否表达复杂参数。</p>
+<h2 id="3-60">3. 看见文件出现，为什么仍不能宣布保存完成（60 分钟）</h2>
+<div class="code-context">
+<span class="code-path">tutorials/labs/common/mcore_lab/checkpoint_lab.py</span>
+<span class="code-step">step · async-save</span>
+</div>
+
+<div class="highlight"><pre><span></span><code><span class="n">request</span> <span class="o">=</span> <span class="n">dist_checkpointing</span><span class="o">.</span><span class="n">save</span><span class="p">(</span>
+    <span class="n">state</span><span class="p">,</span>
+    <span class="nb">str</span><span class="p">(</span><span class="n">checkpoint_dir</span><span class="p">),</span>
+    <span class="n">async_sharded_save</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span>
+<span class="p">)</span>
+<span class="k">if</span> <span class="n">request</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+    <span class="k">raise</span> <span class="ne">RuntimeError</span><span class="p">(</span><span class="s2">&quot;selected checkpoint backend did not provide an async request&quot;</span><span class="p">)</span>
+<span class="n">queue</span> <span class="o">=</span> <span class="n">AsyncCallsQueue</span><span class="p">()</span>
+<span class="n">queue</span><span class="o">.</span><span class="n">schedule_async_request</span><span class="p">(</span><span class="n">request</span><span class="p">)</span>
+<span class="n">finalized</span> <span class="o">=</span> <span class="n">queue</span><span class="o">.</span><span class="n">maybe_finalize_async_calls</span><span class="p">(</span><span class="n">blocking</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+<span class="k">assert</span> <span class="n">finalized</span> <span class="o">==</span> <span class="p">[</span><span class="mi">0</span><span class="p">]</span>
+</code></pre></div>
+
+<p>异步保存允许训练在后台写盘时继续，但也制造了一个危险窗口：部分 shard 已经出现，另一些仍在
+内存或写入途中。先画出 GPU→CPU staging、后台写入、全 rank finalize 三个时间点，并标出断电
+发生在每个区间会留下什么。</p>
+<p>因此 <code>latest-complete</code> 只能在 finalizer 成功后更新。单个 rank 看见文件，证明的只是“某次写入
+开始了”，不是“所有 rank 对同一个逻辑 checkpoint 达成完成共识”。</p>
+<h2 id="4-topology75">4. 换一种 topology，谁负责把碎片重新拼起来（75 分钟）</h2>
+<p>销毁 MCore 子组，但保留 torch distributed world，然后用 TP=1、PP=1、DP=8 重建 group。
+加载请求描述的是目标布局：</p>
+<div class="code-context">
+<span class="code-path">tutorials/labs/common/mcore_lab/checkpoint_lab.py</span>
+<span class="code-step">step · cross-topology-load</span>
+</div>
+
+<div class="highlight"><pre><span></span><code><span class="n">request</span> <span class="o">=</span> <span class="p">{</span>
+    <span class="s2">&quot;model&quot;</span><span class="p">:</span> <span class="n">ShardedTensor</span><span class="o">.</span><span class="n">from_rank_offsets</span><span class="p">(</span>
+        <span class="s2">&quot;model.weight&quot;</span><span class="p">,</span> <span class="n">torch</span><span class="o">.</span><span class="n">empty</span><span class="p">((</span><span class="mi">2</span><span class="p">,</span> <span class="mi">2</span><span class="p">),</span> <span class="n">device</span><span class="o">=</span><span class="s2">&quot;cuda&quot;</span><span class="p">),</span> <span class="n">replica_id</span><span class="o">=</span><span class="n">rank</span>
+    <span class="p">),</span>
+    <span class="s2">&quot;optimizer&quot;</span><span class="p">:</span> <span class="n">ShardedTensor</span><span class="o">.</span><span class="n">from_rank_offsets</span><span class="p">(</span>
+        <span class="s2">&quot;optimizer.exp_avg&quot;</span><span class="p">,</span> <span class="n">torch</span><span class="o">.</span><span class="n">empty</span><span class="p">((</span><span class="mi">16</span><span class="p">,),</span> <span class="n">device</span><span class="o">=</span><span class="s2">&quot;cuda&quot;</span><span class="p">),</span> <span class="n">replica_id</span><span class="o">=</span><span class="n">rank</span>
+    <span class="p">),</span>
+<span class="p">}</span>
+<span class="n">loaded</span> <span class="o">=</span> <span class="n">dist_checkpointing</span><span class="o">.</span><span class="n">load</span><span class="p">(</span><span class="n">request</span><span class="p">,</span> <span class="nb">str</span><span class="p">(</span><span class="n">checkpoint_dir</span><span class="p">))</span>
+</code></pre></div>
+
+<p>保存侧描述“我拥有什么”，加载侧描述“我现在需要什么”。二者不必有相同局部 shape；
+distributed checkpointing 通过全局 key、shape 与 offset 在中间完成重排。运行前先预测从
+TP2/PP2 到 TP1/PP1 后，每个 DP replica 应看到多大 tensor。答案是完整的 2×2，而不是某个旧
+rank 的 1×1 文件。</p>
+<p>验收要求八个 DP replica 得到完全相同的全局 tensor。若某一 rank 值不同，先检查 replica 描述，
+不要靠广播 rank 0 的结果掩盖 mapping 错误。再运行真实 GPT checkpoint 测试，确认 embedding、
+attention 和 MLP key 也能重分片。</p>
+<h2 id="5-60">5. 用“下一步是否相同”定义恢复成功（60 分钟）</h2>
+<p>为真实训练器增加 <code>save → reload → next step</code> 对照：</p>
+<ul>
+<li>FP32 同 topology 的下一步 loss 绝对误差 ≤ <code>1e-6</code>。</li>
+<li>BF16 跨 topology 的下一步 loss 绝对误差 ≤ <code>1e-2</code>。</li>
+<li>optimizer step、scheduler step、RNG 与数据游标必须相同。</li>
+</ul>
+<p>在运行前分别判断这些误差来自哪里。FP32 同 topology 应重现几乎完全相同的计算路径，所以要求
+<code>1e-6</code>；BF16 跨 topology 改变了归约次序，容许 <code>1e-2</code> 数值差。容差不是随意放宽，而是对执行
+路径变化的明确假设。</p>
+<p>只比较“模型能 load”回答的是文件格式问题；比较下一步 loss、参数更新、scheduler、RNG 和
+数据游标，才回答训练连续性问题。若模型逐元素相等而下一步不同，这个反例会帮助你定位被漏掉
+的非参数状态。</p>
+<h2 id="6-shard60">6. 主动破坏一个 shard：目录存在不是完整性证明（60 分钟）</h2>
+<p>实验脚本复制刚写好的 checkpoint，仅在副本中删除最大 shard。所有 rank 对损坏副本执行严格
+load，必须共同失败。Torch DCP 的 tensor shard 后缀是 <code>.distcp</code>；元数据文件不属于这个候选集。
+此外 <code>CheckpointException</code> 继承自 <code>BaseException</code> 而非 <code>Exception</code>，必须显式捕获：</p>
+<div class="code-context">
+<span class="code-path">tutorials/labs/common/mcore_lab/checkpoint_lab.py</span>
+<span class="code-step">step · corrupt-check</span>
+</div>
+
+<div class="highlight"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">torch.distributed.checkpoint.api</span><span class="w"> </span><span class="kn">import</span> <span class="n">CheckpointException</span>
+
+<span class="k">try</span><span class="p">:</span>
+    <span class="n">load_full</span><span class="p">(</span><span class="n">corrupt_dir</span><span class="p">,</span> <span class="n">model_global</span><span class="o">.</span><span class="n">shape</span><span class="p">,</span> <span class="n">optimizer_global</span><span class="o">.</span><span class="n">shape</span><span class="p">)</span>
+<span class="k">except</span> <span class="n">CheckpointException</span> <span class="k">as</span> <span class="n">error</span><span class="p">:</span>
+    <span class="n">corrupt_error</span> <span class="o">=</span> <span class="nb">type</span><span class="p">(</span><span class="n">error</span><span class="p">)</span><span class="o">.</span><span class="vm">__name__</span>
+<span class="n">failed_as_expected</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">tensor</span><span class="p">(</span><span class="nb">int</span><span class="p">(</span><span class="n">corrupt_error</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">),</span> <span class="n">device</span><span class="o">=</span><span class="s2">&quot;cuda&quot;</span><span class="p">)</span>
+<span class="n">torch</span><span class="o">.</span><span class="n">distributed</span><span class="o">.</span><span class="n">all_reduce</span><span class="p">(</span><span class="n">failed_as_expected</span><span class="p">,</span> <span class="n">op</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">distributed</span><span class="o">.</span><span class="n">ReduceOp</span><span class="o">.</span><span class="n">MIN</span><span class="p">)</span>
+<span class="k">assert</span> <span class="n">failed_as_expected</span><span class="o">.</span><span class="n">item</span><span class="p">()</span> <span class="o">==</span> <span class="mi">1</span>
+</code></pre></div>
+
+<p>先猜测普通 <code>except Exception</code> 能否捕获损坏。Torch DCP 的 <code>CheckpointException</code> 继承自
+<code>BaseException</code>，实际不会进入这个常见分支；这不是冷知识题，而是一次恢复程序可能为何让部分
+rank 退出、部分 rank 仍卡在 collective 的解释。</p>
+<p>实现 latest-complete 指针只在 finalize 成功后更新；损坏的新目录不能影响上一个完整 checkpoint。
+运行目录只由 rank 0 创建并把结果广播给其余 rank；MCore save 所需的空 checkpoint 子目录也要在
+进入 collective 前创建。否则多个 rank 竞争目录，或 rank 0 提前抛错而其余 rank 留在 collective，
+都会表现为难以诊断的挂起。8-rank 教学运行固定 <code>TORCHINDUCTOR_COMPILE_THREADS=1</code>，避免每个 rank
+再派生一组编译 worker 抢占主机内存。</p>
+<h2 id="7-45">7. 同一步重跑正常了，为什么作业仍选择退出（45 分钟）</h2>
+<p>注入一个只在 initial run 出现的 NaN。你可能预期第二次正常后训练直接继续；先保留这个预测。
+状态机保存 RNG/自定义状态并原地重跑同一 iteration，第二次结果正常，因此把异常判为 transient。
+但 transient 往往暗示硬件或运行环境不稳定，v0.10 的安全选择不是继续冒险，而是请求保存最后
+已知良好 checkpoint，以受控退出码 <code>17</code> 结束，让作业编排器隔离或重启节点。</p>
+<div class="code-context">
+<span class="code-path">tutorials/labs/common/mcore_lab/rerun_lab.py</span>
+<span class="code-step">step · rerun-validation</span>
+</div>
+
+<div class="highlight"><pre><span></span><code><span class="k">while</span> <span class="n">machine</span><span class="o">.</span><span class="n">should_run_forward_backward</span><span class="p">(</span><span class="kc">None</span><span class="p">):</span>
+    <span class="n">is_initial_bad_attempt</span> <span class="o">=</span> <span class="n">iteration</span> <span class="o">==</span> <span class="mi">1</span> <span class="ow">and</span> <span class="n">machine</span><span class="o">.</span><span class="n">state</span> <span class="o">==</span> <span class="n">RerunState</span><span class="o">.</span><span class="n">INITIAL_RUN</span>
+    <span class="n">result</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">tensor</span><span class="p">(</span><span class="nb">float</span><span class="p">(</span><span class="s2">&quot;nan&quot;</span><span class="p">)</span> <span class="k">if</span> <span class="n">is_initial_bad_attempt</span> <span class="k">else</span> <span class="mf">1.0</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="s2">&quot;cuda&quot;</span><span class="p">)</span>
+    <span class="n">machine</span><span class="o">.</span><span class="n">validate_result</span><span class="p">(</span>
+        <span class="n">result</span><span class="o">=</span><span class="n">result</span><span class="p">,</span>
+        <span class="n">rejection_func</span><span class="o">=</span><span class="k">lambda</span> <span class="n">value</span><span class="p">:</span> <span class="nb">bool</span><span class="p">(</span><span class="n">torch</span><span class="o">.</span><span class="n">isnan</span><span class="p">(</span><span class="n">value</span><span class="p">)),</span>
+        <span class="n">message</span><span class="o">=</span><span class="s2">&quot;tutorial transient NaN&quot;</span><span class="p">,</span>
+        <span class="n">fatal</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span>
+    <span class="p">)</span>
+</code></pre></div>
+
+<p>实跑返回 <code>checkpoint=True, should_exit=True, exit_code=17</code>。这个结果与“重跑已经成功”的直觉
+形成落差，也揭示恢复机制的目的不是最大化单个进程的存活时间，而是保护长期训练状态。API 在
+v0.10 标为 experimental，因此教程记录版本约束，不把它包装成稳定公共接口。</p>
+<h2 id="8-60">8. 最终验收：把凌晨三点的决定提前写进系统（60 分钟）</h2>
+<div class="highlight"><pre><span></span><code>./tutorials/labs/tutorial-05/solution/run.sh
+</code></pre></div>
+
+<p>实跑证据确认：真实 8-rank async save；TP2/PP2/DP2 → TP1/PP1/DP8；模型/optimizer/common state
+完整；损坏分片严格失败；真实 GPT checkpoint 测试通过；transient NaN 产生恰好一次原地重跑，
+随后返回 <code>checkpoint=True, should_exit=True, exit_code=17</code>。</p>
+<p>最后不要抄一份命令清单，而是写一棵值班决策树：如何证明某目录已 finalize，manifest 与 shard
+怎样共同验证，缺卡时怎样描述新 topology，哪一步 continuity check 能证伪错误恢复，以及出现
+哪些不一致时必须回退到上一个完整点。若你能解释每个分支保护的训练语义，就能独立扩展真实
+模型的保存状态，也能在事故中判断“能 load”是否真的等于“能继续”。</p></div>
+        <section class="completion-card">
+          <span class="completion-icon" aria-hidden="true">✓</span>
+          <div><small>完成本篇后</small><h2>设计跨 topology checkpoint、连续性验证与恢复决策树。</h2></div>
+          <button class="complete-button" type="button" data-lesson="5">标记为已完成</button>
+        </section>
+        <nav class="page-turns" aria-label="上一篇和下一篇"><a class="page-turn previous" href="04-model-plugins.html"><small>上一篇</small><strong>← 怎样改模型而不复制整座 Transformer？</strong></a><a class="page-turn next" href="06-inference-export.html"><small>下一篇</small><strong>模型换了执行形态后还是同一个模型吗？ →</strong></a></nav>
+      </article>
+    </main>
+    <aside class="page-toc">
+      <strong>本篇目录</strong>
+      <nav><a class="toc-link level-2" href="#0-17-30">0. 凌晨三点，作业停在第 17 步（30 分钟）</a>
+<a class="toc-link level-2" href="#1-tensor60">1. 先用四个数字理解“全局 tensor”（60 分钟）</a>
+<a class="toc-link level-2" href="#2-18-60">2. 参数恢复了，为什么第 18 步仍可能变掉（60 分钟）</a>
+<a class="toc-link level-2" href="#3-60">3. 看见文件出现，为什么仍不能宣布保存完成（60 分钟）</a>
+<a class="toc-link level-2" href="#4-topology75">4. 换一种 topology，谁负责把碎片重新拼起来（75 分钟）</a>
+<a class="toc-link level-2" href="#5-60">5. 用“下一步是否相同”定义恢复成功（60 分钟）</a>
+<a class="toc-link level-2" href="#6-shard60">6. 主动破坏一个 shard：目录存在不是完整性证明（60 分钟）</a>
+<a class="toc-link level-2" href="#7-45">7. 同一步重跑正常了，为什么作业仍选择退出（45 分钟）</a>
+<a class="toc-link level-2" href="#8-60">8. 最终验收：把凌晨三点的决定提前写进系统（60 分钟）</a></nav>
+      <a class="back-to-top" href="#">↑ 回到顶部</a>
+    </aside>
+  </div>
+  <div class="sidebar-scrim" aria-hidden="true"></div>
+  
+    <dialog class="search-dialog">
+      <div class="search-box">
+        <label for="site-search"><span aria-hidden="true">⌕</span><span class="sr-only">搜索教程</span></label>
+        <input id="site-search" type="search" autocomplete="off" placeholder="搜索概念、模块或问题…">
+        <button class="search-close" type="button" aria-label="关闭搜索">ESC</button>
+      </div>
+      <div class="search-hint">可以搜索 Router、checkpoint、TP、KV cache…</div>
+      <div class="search-results" aria-live="polite"></div>
+    </dialog>
+    
+  <script src="assets/app.js" defer></script>
+</body>
+</html>

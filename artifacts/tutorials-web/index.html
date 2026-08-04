@@ -1,0 +1,162 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="description" content="Megatron-Core v0.10 中文实践教程">
+    <meta name="theme-color" content="#0b1020">
+    <title>六次从问题出发的源码探索 · Learning Megatron</title>
+    <link rel="stylesheet" href="assets/styles.css">
+    <script>
+      (() => {
+        const saved = localStorage.getItem('mcore-theme');
+        const dark = window.matchMedia('(prefers-color-scheme: dark)').matches;
+        document.documentElement.dataset.theme = saved || (dark ? 'dark' : 'light');
+      })();
+    </script>
+    </head>
+<body data-page="home">
+  
+    <header class="topbar">
+      <a class="brand" href="index.html" aria-label="Learning Megatron 首页">
+        <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>
+        <span><strong>Learning Megatron</strong><small>CORE v0.10 · 中文实践教程</small></span>
+      </a>
+      <div class="topbar-actions">
+        <button class="icon-button search-trigger" type="button" aria-label="搜索教程">
+          <span aria-hidden="true">⌕</span><kbd>/</kbd>
+        </button>
+        <button class="icon-button theme-toggle" type="button" aria-label="切换深浅色主题">
+          <span class="sun" aria-hidden="true">☼</span><span class="moon" aria-hidden="true">☾</span>
+        </button>
+        <button class="icon-button menu-toggle" type="button" aria-label="打开课程导航" aria-expanded="false">
+          <span aria-hidden="true">☰</span>
+        </button>
+      </div>
+    </header>
+    
+  <main class="home-main">
+    <section class="home-hero">
+      <div class="hero-grid" aria-hidden="true"></div>
+      <div class="hero-orbit orbit-one" aria-hidden="true"></div>
+      <div class="hero-orbit orbit-two" aria-hidden="true"></div>
+      <div class="hero-content">
+        <div class="hero-label"><span></span>MEGATRON-CORE v0.10 · HANDS-ON</div>
+        <h1>不是照着命令走，<br><em>而是学会读懂系统。</em></h1>
+        <p>六个真实开发问题，六次从直觉、源码到实验证据的往返。最终，你将能独立分析和修改
+        Megatron-Core，而不只是运行一套已经知道答案的脚本。</p>
+        <div class="hero-actions">
+          <a class="primary-action start-learning" href="01-data-product.html">从第一个问题开始 <span>→</span></a>
+          <button class="secondary-action search-trigger" type="button">⌕ 搜索全部教程</button>
+        </div>
+      </div>
+      <div class="hero-stats" aria-label="教程统计">
+        <div><strong>06</strong><span>完整教程</span></div>
+        <div><strong>58.25<small>h</small></strong><span>动手学习</span></div>
+        <div><strong>95.2<small>%</small></strong><span>功能覆盖</span></div>
+        <div><strong>27</strong><span>实跑报告</span></div>
+      </div>
+    </section>
+    <section class="journey-section" id="journey">
+      <header class="section-heading">
+        <div><small>LEARNING JOURNEY</small><h2>每一篇，都从一个值得追问的问题开始</h2></div>
+        <p>建议按顺序学习；数据、训练、并行、模型、恢复与部署会共同构成一套完整的系统认识。</p>
+      </header>
+      <div class="journey-list">
+            <a class="journey-card" data-lesson="1" href="01-data-product.html">
+              <div class="journey-index"><span>01</span><i></i></div>
+              <div class="journey-copy">
+                <small>DATA PIPELINE</small>
+                <h3>一个训练样本凭什么可复现、可解释？</h3>
+                <p>从 batch 追溯到原文，安全修改清洗、切分与 tokenizer。</p>
+                <div class="journey-tags"><span>IndexedDataset</span><span>GPTDataset</span><span>Tokenizer</span></div>
+              </div>
+              <div class="journey-aside"><span>7.25 小时</span><b>进入教程 →</b></div>
+            </a>
+            
+            <a class="journey-card" data-lesson="2" href="02-single-gpu-trainer.html">
+              <div class="journey-index"><span>02</span><i></i></div>
+              <div class="journey-copy">
+                <small>TRAINING LOOP</small>
+                <h3>forward、backward 与更新究竟由谁控制？</h3>
+                <p>根据责任边界替换模型、loss 或 microbatch 策略。</p>
+                <div class="journey-tags"><span>GPTModel</span><span>Schedule</span><span>DDP</span></div>
+              </div>
+              <div class="journey-aside"><span>9 小时</span><b>进入教程 →</b></div>
+            </a>
+            
+            <a class="journey-card" data-lesson="3" href="03-eight-gpu-parallelism.html">
+              <div class="journey-index"><span>03</span><i></i></div>
+              <div class="journey-copy">
+                <small>PARALLELISM</small>
+                <h3>八张 GPU 应该切开什么？</h3>
+                <p>从内存与通信瓶颈反推出 DP、TP、PP、CP、VPP 或 FSDP topology。</p>
+                <div class="journey-tags"><span>TP / SP</span><span>PP / VPP</span><span>CP</span></div>
+              </div>
+              <div class="journey-aside"><span>11.25 小时</span><b>进入教程 →</b></div>
+            </a>
+            
+            <a class="journey-card" data-lesson="4" href="04-model-plugins.html">
+              <div class="journey-index"><span>04</span><i></i></div>
+              <div class="journey-copy">
+                <small>MODEL ARCHITECTURE</small>
+                <h3>怎样改模型而不复制整座 Transformer？</h3>
+                <p>用 ModuleSpec 设计插件，并解释 MoE、Mamba、视觉与检索模型。</p>
+                <div class="journey-tags"><span>ModuleSpec</span><span>MoE</span><span>Mamba</span></div>
+              </div>
+              <div class="journey-aside"><span>11.75 小时</span><b>进入教程 →</b></div>
+            </a>
+            
+            <a class="journey-card" data-lesson="5" href="05-checkpoint-recovery.html">
+              <div class="journey-index"><span>05</span><i></i></div>
+              <div class="journey-copy">
+                <small>RESILIENCE</small>
+                <h3>怎样证明故障后的第 18 步还是同一步？</h3>
+                <p>设计跨 topology checkpoint、连续性验证与恢复决策树。</p>
+                <div class="journey-tags"><span>Dist Checkpoint</span><span>Async Save</span><span>Reshard</span></div>
+              </div>
+              <div class="journey-aside"><span>8.5 小时</span><b>进入教程 →</b></div>
+            </a>
+            
+            <a class="journey-card" data-lesson="6" href="06-inference-export.html">
+              <div class="journey-index"><span>06</span><i></i></div>
+              <div class="journey-copy">
+                <small>DEPLOYMENT</small>
+                <h3>模型换了执行形态后还是同一个模型吗？</h3>
+                <p>为 KV cache、动态 batching、FP8 和 TensorRT-LLM 建立等价性证据。</p>
+                <div class="journey-tags"><span>KV Cache</span><span>MCoreEngine</span><span>ModelOpt</span></div>
+              </div>
+              <div class="journey-aside"><span>10.5 小时</span><b>进入教程 →</b></div>
+            </a>
+            </div>
+    </section>
+    <section class="principles-section">
+      <div class="principles-copy">
+        <small>HOW TO LEARN</small>
+        <h2>先留下判断，<br>再让代码改变它。</h2>
+        <p>网页会记录阅读进度，但“完成”不由滚动距离决定。每节先写下对 shape、状态或通信的预测，
+        再运行真实 MCore 路径，最后解释观察与预测之间的差异。</p>
+      </div>
+      <ol class="principle-steps">
+        <li><span>01</span><div><strong>遇见问题</strong><p>从训练或部署中的真实矛盾进入代码。</p></div></li>
+        <li><span>02</span><div><strong>形成预测</strong><p>在看输出前，先说明系统应该怎样工作。</p></div></li>
+        <li><span>03</span><div><strong>检查源码</strong><p>沿数据流和所有权寻找设计依据。</p></div></li>
+        <li><span>04</span><div><strong>运行实验</strong><p>用真实 GPU 结果验证或修正理解。</p></div></li>
+      </ol>
+    </section>
+  </main>
+  <footer class="home-footer"><span>Learning Megatron · Core v0.10</span><span>源码固定于 <code>7ee599a2</code></span></footer>
+  
+    <dialog class="search-dialog">
+      <div class="search-box">
+        <label for="site-search"><span aria-hidden="true">⌕</span><span class="sr-only">搜索教程</span></label>
+        <input id="site-search" type="search" autocomplete="off" placeholder="搜索概念、模块或问题…">
+        <button class="search-close" type="button" aria-label="关闭搜索">ESC</button>
+      </div>
+      <div class="search-hint">可以搜索 Router、checkpoint、TP、KV cache…</div>
+      <div class="search-results" aria-live="polite"></div>
+    </dialog>
+    
+  <script src="assets/app.js" defer></script>
+</body>
+</html>

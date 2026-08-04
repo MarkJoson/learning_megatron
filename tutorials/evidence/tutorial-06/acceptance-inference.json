@@ -1,0 +1,39 @@
+{
+  "schema_version": 1,
+  "tutorial": "06-inference-export",
+  "status": "pass",
+  "source_commit": "7ee599a25ca15f042c1087176b73ebddb0566d02",
+  "python": "3.10.12",
+  "gpu": {
+    "name": "NVIDIA GeForce RTX 4090",
+    "capability": [
+      8,
+      9
+    ],
+    "torch": "2.4.0a0+3bcc3cddb5.nv24.07"
+  },
+  "command": [
+    "/workspace/tutorials/labs/common/mcore_lab/acceptance.py",
+    "--tutorial",
+    "06-inference-export",
+    "--evidence",
+    "tutorials/evidence/tutorial-06/acceptance-inference.json",
+    "--check",
+    "KV cache, dynamic batching, HTTP, and ModelOpt FP8 passed",
+    "--require",
+    "tutorials/evidence/tutorial-06/inference.json",
+    "--require",
+    "tutorials/evidence/tutorial-06/modelopt.json"
+  ],
+  "elapsed_seconds": 0.617,
+  "metrics": {
+    "checks": [
+      "KV cache, dynamic batching, HTTP, and ModelOpt FP8 passed"
+    ],
+    "required_component_evidence": [
+      "tutorials/evidence/tutorial-06/inference.json",
+      "tutorials/evidence/tutorial-06/modelopt.json"
+    ]
+  },
+  "artifacts": {}
+}

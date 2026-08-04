@@ -1,0 +1,26 @@
+# Local secrets
+.env
+.env.*
+!tooling/env.example
+.agents/
+.codex/
+
+# Rebuildable tool environments and caches
+.venvs/
+.cache/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# CodeWiki intermediate analysis; keep generated Markdown/HTML artifacts
+artifacts/codewiki/temp/
+artifacts/AGENTS.md
+
+# Tutorial runtime outputs (small, sanitized evidence lives in tutorials/evidence/)
+tutorials/runs/
+tutorials/data/
+tutorials/.hf-cache/
+tutorials/workspaces/
+tutorials/environment/TensorRT-LLM/
+*.engine
+*.plan

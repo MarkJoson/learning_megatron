@@ -1,0 +1,78 @@
+{
+  "schema_version": 1,
+  "tutorial": "04-model-plugins",
+  "status": "pass",
+  "source_commit": "7ee599a25ca15f042c1087176b73ebddb0566d02",
+  "python": "3.10.12",
+  "gpu": {
+    "name": "NVIDIA GeForce RTX 4090",
+    "capability": [
+      8,
+      9
+    ],
+    "torch": "2.4.0a0+3bcc3cddb5.nv24.07"
+  },
+  "command": [
+    "/workspace/tutorials/labs/common/mcore_lab/train.py",
+    "--data-prefix",
+    "tutorials/data/wiki-zh/wikipedia_zh_text_document",
+    "--tokenizer",
+    "tutorials/data/wiki-zh/mcore_zh.model",
+    "--steps",
+    "2",
+    "--micro-batch-size",
+    "1",
+    "--sequence-length",
+    "128",
+    "--layers",
+    "2",
+    "--hidden-size",
+    "128",
+    "--attention-heads",
+    "4",
+    "--bf16",
+    "--transformer-engine",
+    "--recompute",
+    "--tutorial-name",
+    "04-model-plugins",
+    "--evidence",
+    "tutorials/evidence/tutorial-04/recompute.json"
+  ],
+  "elapsed_seconds": 0.463,
+  "metrics": {
+    "topology": {
+      "rank": 0,
+      "world_size": 1,
+      "tp_rank": 0,
+      "tp_size": 1,
+      "pp_rank": 0,
+      "pp_size": 1,
+      "cp_rank": 0,
+      "cp_size": 1,
+      "dp_rank": 0,
+      "dp_size": 1,
+      "ep_rank": 0,
+      "ep_size": 1
+    },
+    "steps": 2,
+    "initial_loss_median": 9.001384735107422,
+    "final_loss_median": 9.003150939941406,
+    "loss_ratio": 1.0001962147920527,
+    "train_seconds": 0.29453110694885254,
+    "tokens_per_second_per_rank": 869.1781409848036,
+    "features": {
+      "bf16": true,
+      "transformer_engine": true,
+      "sequence_parallel": false,
+      "distributed_optimizer": false,
+      "activation_recompute": true,
+      "mcore_fsdp": false,
+      "fp8": null,
+      "cuda_graph": false,
+      "num_experts": null,
+      "bias_linear": true,
+      "optimizer": "megatron-adam"
+    }
+  },
+  "artifacts": {}
+}

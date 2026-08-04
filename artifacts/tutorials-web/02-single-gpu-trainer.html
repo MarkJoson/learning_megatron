@@ -1,0 +1,354 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="description" content="不调用 `megatron.training.pretrain`，用一个可过拟合的 MiniGPT 追查 forward、 backward、梯度同步和参数更新分别由谁负责，最终能安全替换模型或 loss。">
+    <meta name="theme-color" content="#0b1020">
+    <title>教程 2：谁真正控制了一次训练——从 PyTorch 循环到 MCore schedule · Learning Megatron</title>
+    <link rel="stylesheet" href="assets/styles.css">
+    <script>
+      (() => {
+        const saved = localStorage.getItem('mcore-theme');
+        const dark = window.matchMedia('(prefers-color-scheme: dark)').matches;
+        document.documentElement.dataset.theme = saved || (dark ? 'dark' : 'light');
+      })();
+    </script>
+    </head>
+<body data-page="lesson" data-lesson="2">
+  <div class="reading-progress" aria-hidden="true"><span></span></div>
+  
+    <header class="topbar">
+      <a class="brand" href="index.html" aria-label="Learning Megatron 首页">
+        <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>
+        <span><strong>Learning Megatron</strong><small>CORE v0.10 · 中文实践教程</small></span>
+      </a>
+      <div class="topbar-actions">
+        <button class="icon-button search-trigger" type="button" aria-label="搜索教程">
+          <span aria-hidden="true">⌕</span><kbd>/</kbd>
+        </button>
+        <button class="icon-button theme-toggle" type="button" aria-label="切换深浅色主题">
+          <span class="sun" aria-hidden="true">☼</span><span class="moon" aria-hidden="true">☾</span>
+        </button>
+        <button class="icon-button menu-toggle" type="button" aria-label="打开课程导航" aria-expanded="false">
+          <span aria-hidden="true">☰</span>
+        </button>
+      </div>
+    </header>
+    
+  <div class="site-shell">
+    <aside class="course-sidebar">
+      <div class="course-overview">
+        <a href="index.html">六次源码探索</a>
+        <span><b class="completed-count">0</b> / 6 已完成</span>
+      </div>
+      <nav class="lesson-list" aria-label="教程列表"><a class="lesson-link" data-lesson="1" href="01-data-product.html"><span class="lesson-number">01</span><span class="lesson-link-copy"><small>DATA PIPELINE</small><strong>一个训练样本凭什么可复现、可解释？</strong></span><span class="lesson-state" aria-hidden="true"></span></a>
+<a class="lesson-link is-active" data-lesson="2" href="02-single-gpu-trainer.html"><span class="lesson-number">02</span><span class="lesson-link-copy"><small>TRAINING LOOP</small><strong>forward、backward 与更新究竟由谁控制？</strong></span><span class="lesson-state" aria-hidden="true"></span></a>
+<a class="lesson-link" data-lesson="3" href="03-eight-gpu-parallelism.html"><span class="lesson-number">03</span><span class="lesson-link-copy"><small>PARALLELISM</small><strong>八张 GPU 应该切开什么？</strong></span><span class="lesson-state" aria-hidden="true"></span></a>
+<a class="lesson-link" data-lesson="4" href="04-model-plugins.html"><span class="lesson-number">04</span><span class="lesson-link-copy"><small>MODEL ARCHITECTURE</small><strong>怎样改模型而不复制整座 Transformer？</strong></span><span class="lesson-state" aria-hidden="true"></span></a>
+<a class="lesson-link" data-lesson="5" href="05-checkpoint-recovery.html"><span class="lesson-number">05</span><span class="lesson-link-copy"><small>RESILIENCE</small><strong>怎样证明故障后的第 18 步还是同一步？</strong></span><span class="lesson-state" aria-hidden="true"></span></a>
+<a class="lesson-link" data-lesson="6" href="06-inference-export.html"><span class="lesson-number">06</span><span class="lesson-link-copy"><small>DEPLOYMENT</small><strong>模型换了执行形态后还是同一个模型吗？</strong></span><span class="lesson-state" aria-hidden="true"></span></a></nav>
+      <div class="source-card">
+        <small>固定源码</small>
+        <strong>Megatron-Core v0.10</strong>
+        <code>7ee599a2</code>
+      </div>
+    </aside>
+    <main class="article-main">
+      <article class="tutorial-article">
+        <header class="article-hero">
+          <div class="article-kicker"><span>教程 02</span><b>TRAINING LOOP</b></div>
+          <h1>谁真正控制了一次训练——从 PyTorch 循环到 MCore schedule</h1>
+          <p>不调用 `megatron.training.pretrain`，用一个可过拟合的 MiniGPT 追查 forward、 backward、梯度同步和参数更新分别由谁负责，最终能安全替换模型或 loss。</p>
+          <div class="article-meta">
+            <span>◷ 9 小时</span>
+            <span>⌁ 本机 · RTX 4090</span>
+            <span>实跑证据已验证</span>
+          </div>
+          <div class="tag-list"><span>GPTModel</span><span>Schedule</span><span>DDP</span><span>Optimizer</span></div>
+        </header>
+        <div class="article-body"><h2 id="0-30">0. 从一段看似熟悉的训练循环开始怀疑（30 分钟）</h2>
+<p>你大概写过这样的循环：<code>data → model → loss.backward → optimizer.step</code>。现在产品要求模型
+跨两段流水线运行。<code>loss</code> 只在最后一张卡上出现，第一张卡上的参数又该由谁反向？如果仍在业务
+代码里调用 <code>loss.backward()</code>，这个循环甚至不知道另一段模型存在。</p>
+<p>MCore 没有推翻那四步，而是重新分配了责任：业务代码说明怎样取 batch、怎样算 loss；schedule
+决定 microbatch 怎样穿过模型和何时 backward；DDP 与 optimizer 决定梯度和状态的所有权。
+本教程先在一张卡上把这些边界看清，因为单卡能排除通信噪声，却仍走与多卡相同的协议。</p>
+<p>先写下你的初始判断：<code>forward_step</code>、schedule、optimizer 三者中，谁应该调用 backward？谁知道
+一个 global batch 有几个 microbatch？完成第 5 节后回来修正答案。</p>
+<p>以下预检只确认“实验桌”成立；即使一个 rank 也由 <code>torchrun</code> 建立分布式世界，教程 3 才能只
+改变 topology 而不重写 loss 的业务含义。</p>
+<div class="highlight"><pre><span></span><code>./tutorials/environment/run_local.sh<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>torchrun<span class="w"> </span>--standalone<span class="w"> </span>--nproc-per-node<span class="o">=</span><span class="m">1</span><span class="w"> </span>tutorials/environment/preflight.py<span class="w"> </span>--stack<span class="w"> </span>train
+</code></pre></div>
+
+<h2 id="1-gpu-60">1. 为什么一张 GPU 也需要一个分布式世界（60 分钟）</h2>
+<p>源码航标是 <code>megatron/core/parallel_state.py::initialize_model_parallel</code>。Torch 创建 NCCL 世界，
+MCore 再在其中创建 TP/PP/CP/EP/DP 子组。实现：</p>
+<div class="code-context">
+<span class="code-path">tutorials/labs/common/mcore_lab/runtime.py</span>
+<span class="code-step">step · distributed-lifecycle</span>
+</div>
+
+<div class="highlight"><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">initialize</span><span class="p">(</span><span class="n">topology</span><span class="p">:</span> <span class="n">Topology</span><span class="p">,</span> <span class="n">seed</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="mi">1234</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">torch</span><span class="o">.</span><span class="n">device</span><span class="p">:</span>
+    <span class="k">if</span> <span class="ow">not</span> <span class="n">torch</span><span class="o">.</span><span class="n">cuda</span><span class="o">.</span><span class="n">is_available</span><span class="p">():</span>
+        <span class="k">raise</span> <span class="ne">RuntimeError</span><span class="p">(</span><span class="s2">&quot;CUDA is required; tutorial GPU paths never fall back to CPU&quot;</span><span class="p">)</span>
+    <span class="k">if</span> <span class="s2">&quot;RANK&quot;</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">os</span><span class="o">.</span><span class="n">environ</span><span class="p">:</span>
+        <span class="k">raise</span> <span class="ne">RuntimeError</span><span class="p">(</span><span class="s2">&quot;launch with torchrun, even for one GPU&quot;</span><span class="p">)</span>
+    <span class="n">local_rank</span> <span class="o">=</span> <span class="nb">int</span><span class="p">(</span><span class="n">os</span><span class="o">.</span><span class="n">environ</span><span class="p">[</span><span class="s2">&quot;LOCAL_RANK&quot;</span><span class="p">])</span>
+    <span class="n">torch</span><span class="o">.</span><span class="n">cuda</span><span class="o">.</span><span class="n">set_device</span><span class="p">(</span><span class="n">local_rank</span><span class="p">)</span>
+    <span class="n">torch</span><span class="o">.</span><span class="n">distributed</span><span class="o">.</span><span class="n">init_process_group</span><span class="p">(</span><span class="s2">&quot;nccl&quot;</span><span class="p">,</span> <span class="n">timeout</span><span class="o">=</span><span class="n">timedelta</span><span class="p">(</span><span class="n">minutes</span><span class="o">=</span><span class="mi">10</span><span class="p">))</span>
+    <span class="n">parallel_state</span><span class="o">.</span><span class="n">initialize_model_parallel</span><span class="p">(</span>
+        <span class="n">tensor_model_parallel_size</span><span class="o">=</span><span class="n">topology</span><span class="o">.</span><span class="n">tensor</span><span class="p">,</span>
+        <span class="n">pipeline_model_parallel_size</span><span class="o">=</span><span class="n">topology</span><span class="o">.</span><span class="n">pipeline</span><span class="p">,</span>
+        <span class="n">virtual_pipeline_model_parallel_size</span><span class="o">=</span><span class="n">topology</span><span class="o">.</span><span class="n">virtual_pipeline</span><span class="p">,</span>
+        <span class="n">context_parallel_size</span><span class="o">=</span><span class="n">topology</span><span class="o">.</span><span class="n">context</span><span class="p">,</span>
+        <span class="n">expert_model_parallel_size</span><span class="o">=</span><span class="n">topology</span><span class="o">.</span><span class="n">expert</span><span class="p">,</span>
+    <span class="p">)</span>
+    <span class="n">torch</span><span class="o">.</span><span class="n">manual_seed</span><span class="p">(</span><span class="n">seed</span><span class="p">)</span>
+    <span class="n">model_parallel_cuda_manual_seed</span><span class="p">(</span><span class="n">seed</span><span class="p">)</span>
+    <span class="k">return</span> <span class="n">torch</span><span class="o">.</span><span class="n">device</span><span class="p">(</span><span class="s2">&quot;cuda&quot;</span><span class="p">,</span> <span class="n">local_rank</span><span class="p">)</span>
+</code></pre></div>
+
+<p>单卡时所有 group 的 size 都是 1，看起来像一场多余的仪式。但模型代码询问的是“我是不是
+pipeline 首段”“我的 tensor-parallel rank 是多少”，而不是“机器有几张卡”。让答案来自
+process group，业务代码才不需要随着机器规模改变。</p>
+<p>写一个 <code>describe()</code> 打印 global、TP、PP、CP、DP、EP 的 rank 和 world size。先预测直接用
+<code>python</code> 启动时最早缺失的是什么，再做故障实验。程序拒绝运行并要求 <code>torchrun</code>，说明我们把
+错误挡在组通信发生之前；这比单卡侥幸成功、多卡才挂起更容易解释。</p>
+<h2 id="2-75">2. 配置不是参数清单，而是一组可证明的结构约束（75 分钟）</h2>
+<p>先在 CodeGraph 查询 <code>GPTModel</code> 和 <code>get_gpt_layer_local_spec</code>，确认打开的是
+<code>megatron/core/models/gpt</code>，不是 <code>megatron/legacy/model</code>。</p>
+<p>加入模型工厂：</p>
+<div class="code-context">
+<span class="code-path">tutorials/labs/common/mcore_lab/train.py</span>
+<span class="code-step">step · build-gpt</span>
+</div>
+
+<div class="highlight"><pre><span></span><code><span class="n">config</span> <span class="o">=</span> <span class="n">TransformerConfig</span><span class="p">(</span>
+    <span class="n">num_layers</span><span class="o">=</span><span class="mi">2</span><span class="p">,</span>
+    <span class="n">hidden_size</span><span class="o">=</span><span class="mi">128</span><span class="p">,</span>
+    <span class="n">num_attention_heads</span><span class="o">=</span><span class="mi">4</span><span class="p">,</span>
+    <span class="n">ffn_hidden_size</span><span class="o">=</span><span class="mi">512</span><span class="p">,</span>
+    <span class="n">use_cpu_initialization</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span>
+    <span class="n">params_dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">float32</span><span class="p">,</span>
+    <span class="n">pipeline_dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">float32</span><span class="p">,</span>
+    <span class="n">tensor_model_parallel_size</span><span class="o">=</span><span class="mi">1</span><span class="p">,</span>
+    <span class="n">pipeline_model_parallel_size</span><span class="o">=</span><span class="mi">1</span><span class="p">,</span>
+    <span class="n">context_parallel_size</span><span class="o">=</span><span class="mi">1</span><span class="p">,</span>
+<span class="p">)</span>
+<span class="n">config</span><span class="o">.</span><span class="n">finalize_model_grads_func</span> <span class="o">=</span> <span class="n">finalize_model_grads</span>
+<span class="n">model</span> <span class="o">=</span> <span class="n">GPTModel</span><span class="p">(</span>
+    <span class="n">config</span><span class="o">=</span><span class="n">config</span><span class="p">,</span>
+    <span class="n">transformer_layer_spec</span><span class="o">=</span><span class="n">get_gpt_layer_local_spec</span><span class="p">(),</span>
+    <span class="n">vocab_size</span><span class="o">=</span><span class="n">tokenizer</span><span class="o">.</span><span class="n">vocab_size</span><span class="p">,</span>
+    <span class="n">max_sequence_length</span><span class="o">=</span><span class="mi">128</span><span class="p">,</span>
+    <span class="n">position_embedding_type</span><span class="o">=</span><span class="s2">&quot;rope&quot;</span><span class="p">,</span>
+    <span class="n">rotary_percent</span><span class="o">=</span><span class="mf">1.0</span><span class="p">,</span>
+<span class="p">)</span><span class="o">.</span><span class="n">cuda</span><span class="p">()</span>
+</code></pre></div>
+
+<p>在实例化前先算一遍：hidden size 128、4 个 attention head 时，每个 head 是多少维？再把 hidden
+size 临时改成 130。<code>TransformerConfig.__post_init__</code> 的报错不是“配置格式不对”，而是在告诉
+你 QKV 无法把 hidden 维均匀解释为 4 个 head。以后面对 TP 整除错误时，你要找的也是这种结构
+含义，而不是一个能让程序启动的数字。</p>
+<p>展开 <code>ModuleSpec</code>，记录 attention、MLP、norm 最终解析成哪个类。这样第 4 课替换 layer 时，
+你知道自己换的是构造配方中的哪一个角色，而不是在一棵陌生 module tree 中试错。</p>
+<h2 id="3-batch-60">3. 把固定 batch 当作训练循环的显微镜（60 分钟）</h2>
+<p>若 loss 不下降，可能是优化器有问题，也可能只是每一步样本不同。为了把这两种解释分开，先
+固定一个 batch。它不会告诉我们模型能否泛化，却会放大训练循环中最基本的因果关系：对同一组
+token 反复更新，loss 应当显著下降。</p>
+<p>每行从教程 1 的
+IndexedDataset 读取，不足 <code>sequence_length + 1</code> 就循环填充，然后错一位构造输入与标签：</p>
+<div class="code-context">
+<span class="code-path">tutorials/labs/common/mcore_lab/train.py</span>
+<span class="code-step">step · fixed-batch</span>
+</div>
+
+<div class="highlight"><pre><span></span><code><span class="n">matrix</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">from_numpy</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">stack</span><span class="p">(</span><span class="n">token_rows</span><span class="p">))</span>
+<span class="n">tokens</span> <span class="o">=</span> <span class="n">matrix</span><span class="p">[:,</span> <span class="p">:</span><span class="o">-</span><span class="mi">1</span><span class="p">]</span><span class="o">.</span><span class="n">contiguous</span><span class="p">()</span>
+<span class="n">labels</span> <span class="o">=</span> <span class="n">matrix</span><span class="p">[:,</span> <span class="mi">1</span><span class="p">:]</span><span class="o">.</span><span class="n">contiguous</span><span class="p">()</span>
+<span class="n">position_ids</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">arange</span><span class="p">(</span><span class="n">sequence_length</span><span class="p">)</span><span class="o">.</span><span class="n">unsqueeze</span><span class="p">(</span><span class="mi">0</span><span class="p">)</span><span class="o">.</span><span class="n">expand_as</span><span class="p">(</span><span class="n">tokens</span><span class="p">)</span>
+<span class="n">attention_mask</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">triu</span><span class="p">(</span>
+    <span class="n">torch</span><span class="o">.</span><span class="n">ones</span><span class="p">((</span><span class="mi">1</span><span class="p">,</span> <span class="mi">1</span><span class="p">,</span> <span class="n">sequence_length</span><span class="p">,</span> <span class="n">sequence_length</span><span class="p">),</span> <span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">bool</span><span class="p">),</span> <span class="n">diagonal</span><span class="o">=</span><span class="mi">1</span>
+<span class="p">)</span>
+<span class="n">loss_mask</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">ones_like</span><span class="p">(</span><span class="n">tokens</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">float32</span><span class="p">)</span>
+</code></pre></div>
+
+<p>在打印 8×8 mask 前，先在纸上画出第 3 个 token 应能看见哪些位置。这里 <code>True</code> 表示被 mask，
+不是可见；这个约定与日常语言直觉相反。如果把它反转，第一步 loss 仍可能有限，因为张量形状
+完全合法。真正的判断不是“程序跑了”，而是信息是否只从过去流向未来。</p>
+<h2 id="4-forward_step-loss-60">4. <code>forward_step</code> 为什么返回一个尚未执行的 loss 函数（60 分钟）</h2>
+<p>阅读 <code>pipeline_parallel/schedules.py::forward_step</code> 的 docstring。用户函数必须返回
+<code>(output_tensor, loss_func)</code>，schedule 才能同时服务无流水线与流水线模式。</p>
+<div class="code-context">
+<span class="code-path">tutorials/labs/common/mcore_lab/train.py</span>
+<span class="code-step">step · forward-step</span>
+</div>
+
+<div class="highlight"><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">forward_step</span><span class="p">(</span><span class="n">data_iterator</span><span class="p">,</span> <span class="n">model</span><span class="p">):</span>
+    <span class="n">batch</span> <span class="o">=</span> <span class="nb">next</span><span class="p">(</span><span class="n">data_iterator</span><span class="p">)</span>
+    <span class="n">device</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">cuda</span><span class="o">.</span><span class="n">current_device</span><span class="p">()</span>
+    <span class="n">tokens</span> <span class="o">=</span> <span class="n">batch</span><span class="p">[</span><span class="s2">&quot;tokens&quot;</span><span class="p">]</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">device</span><span class="p">)</span>
+    <span class="n">labels</span> <span class="o">=</span> <span class="n">batch</span><span class="p">[</span><span class="s2">&quot;labels&quot;</span><span class="p">]</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">device</span><span class="p">)</span>
+    <span class="n">position_ids</span> <span class="o">=</span> <span class="n">batch</span><span class="p">[</span><span class="s2">&quot;position_ids&quot;</span><span class="p">]</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">device</span><span class="p">)</span>
+    <span class="n">attention_mask</span> <span class="o">=</span> <span class="n">batch</span><span class="p">[</span><span class="s2">&quot;attention_mask&quot;</span><span class="p">]</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">device</span><span class="p">)</span>
+    <span class="n">loss_mask</span> <span class="o">=</span> <span class="n">batch</span><span class="p">[</span><span class="s2">&quot;loss_mask&quot;</span><span class="p">]</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">device</span><span class="p">)</span>
+    <span class="n">output</span> <span class="o">=</span> <span class="n">model</span><span class="p">(</span><span class="n">tokens</span><span class="p">,</span> <span class="n">position_ids</span><span class="p">,</span> <span class="n">attention_mask</span><span class="p">,</span> <span class="n">labels</span><span class="o">=</span><span class="n">labels</span><span class="p">)</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">loss_func</span><span class="p">(</span><span class="n">output_tensor</span><span class="p">):</span>
+        <span class="n">loss</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">sum</span><span class="p">(</span><span class="n">output_tensor</span><span class="o">.</span><span class="n">float</span><span class="p">()</span><span class="o">.</span><span class="n">view</span><span class="p">(</span><span class="o">-</span><span class="mi">1</span><span class="p">)</span> <span class="o">*</span> <span class="n">loss_mask</span><span class="o">.</span><span class="n">view</span><span class="p">(</span><span class="o">-</span><span class="mi">1</span><span class="p">))</span> <span class="o">/</span> <span class="n">loss_mask</span><span class="o">.</span><span class="n">sum</span><span class="p">()</span>
+        <span class="k">return</span> <span class="n">loss</span><span class="p">,</span> <span class="p">{</span><span class="s2">&quot;lm loss&quot;</span><span class="p">:</span> <span class="n">loss</span><span class="o">.</span><span class="n">detach</span><span class="p">()}</span>
+
+    <span class="k">return</span> <span class="n">output</span><span class="p">,</span> <span class="n">loss_func</span>
+</code></pre></div>
+
+<p>这个返回值初看很绕：为什么不直接返回标量 loss？因为无流水线时输出就在本 rank，流水线时
+只有最后 stage 能把输出解释成 loss。把计算 loss 的 closure 交给 schedule，业务语义可以延迟
+到正确的 stage 执行。</p>
+<p>先预测带 <code>labels</code> 和不带 <code>labels</code> 时 GPT 的最后一维分别是什么，再在 debugger 中观察。前者是
+逐 token loss，后者才是 vocabulary logits。如果猜错，不要只记住形状；回到
+<code>GPTModel.forward</code> 看 labels 在哪里改变了输出含义。</p>
+<h2 id="5-backward-60">5. 找到 backward 的真正所有者（60 分钟）</h2>
+<div class="code-context">
+<span class="code-path">tutorials/labs/common/mcore_lab/train.py</span>
+<span class="code-step">step · schedule-call</span>
+</div>
+
+<div class="highlight"><pre><span></span><code><span class="n">schedule</span> <span class="o">=</span> <span class="n">get_forward_backward_func</span><span class="p">()</span>
+<span class="n">reduced</span> <span class="o">=</span> <span class="n">schedule</span><span class="p">(</span>
+    <span class="n">forward_step_func</span><span class="o">=</span><span class="n">forward_step</span><span class="p">,</span>
+    <span class="n">data_iterator</span><span class="o">=</span><span class="n">iterator</span><span class="p">,</span>
+    <span class="n">model</span><span class="o">=</span><span class="n">model</span><span class="p">,</span>
+    <span class="n">num_microbatches</span><span class="o">=</span><span class="mi">1</span><span class="p">,</span>
+    <span class="n">seq_length</span><span class="o">=</span><span class="mi">128</span><span class="p">,</span>
+    <span class="n">micro_batch_size</span><span class="o">=</span><span class="mi">4</span><span class="p">,</span>
+    <span class="n">decoder_seq_length</span><span class="o">=</span><span class="mi">128</span><span class="p">,</span>
+    <span class="n">forward_only</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span>
+<span class="p">)</span>
+</code></pre></div>
+
+<p>单卡会选择 <code>forward_backward_no_pipelining</code>。在运行前给下面五个动作排序：
+<code>set_input_tensor</code>、<code>forward_step</code>、<code>loss_func</code>、<code>backward</code>、<code>finalize_model_grads_func</code>。然后沿
+schedule 对照实际顺序。</p>
+<p>现在可以回答开头的问题：schedule 知道 microbatch 和 pipeline stage，所以它拥有 backward；
+用户函数只拥有 batch 与 loss 的定义。若在 <code>forward_step</code> 中再调一次 <code>backward()</code>，不是“更加
+保险”，而是破坏了协议。把这次重复调用保留为短暂故障实验，比较梯度范数；异常结果正好说明
+责任边界为何存在。</p>
+<h2 id="6-ddp-buffer-60">6. 一张卡上的 DDP buffer 在为谁准备（60 分钟）</h2>
+<p>用 MCore DDP 包裹模型。即使 DP size=1，它仍会建立连续 param/grad buffer，这正是教程 3
+分布式 optimizer 的基础。</p>
+<div class="code-context">
+<span class="code-path">tutorials/labs/common/mcore_lab/train.py</span>
+<span class="code-step">step · ddp-optimizer</span>
+</div>
+
+<div class="highlight"><pre><span></span><code><span class="n">ddp_config</span> <span class="o">=</span> <span class="n">DistributedDataParallelConfig</span><span class="p">(</span>
+    <span class="n">grad_reduce_in_fp32</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span>
+    <span class="n">overlap_grad_reduce</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span>
+    <span class="n">use_distributed_optimizer</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span>
+<span class="p">)</span>
+<span class="n">model</span> <span class="o">=</span> <span class="n">DistributedDataParallel</span><span class="p">(</span><span class="n">config</span><span class="p">,</span> <span class="n">ddp_config</span><span class="p">,</span> <span class="n">model</span><span class="p">)</span>
+
+<span class="n">optimizer_config</span> <span class="o">=</span> <span class="n">OptimizerConfig</span><span class="p">(</span>
+    <span class="n">optimizer</span><span class="o">=</span><span class="s2">&quot;adam&quot;</span><span class="p">,</span>
+    <span class="n">lr</span><span class="o">=</span><span class="mf">3e-3</span><span class="p">,</span>
+    <span class="n">min_lr</span><span class="o">=</span><span class="mf">3e-4</span><span class="p">,</span>
+    <span class="n">weight_decay</span><span class="o">=</span><span class="mf">0.01</span><span class="p">,</span>
+    <span class="n">clip_grad</span><span class="o">=</span><span class="mf">1.0</span><span class="p">,</span>
+<span class="p">)</span>
+<span class="n">optimizer</span> <span class="o">=</span> <span class="n">get_megatron_optimizer</span><span class="p">(</span><span class="n">optimizer_config</span><span class="p">,</span> <span class="p">[</span><span class="n">model</span><span class="p">])</span>
+</code></pre></div>
+
+<p>即使 DP size=1，DDP 仍把参数和梯度整理进连续 buffer。这不会立即带来性能收益，却建立了教程
+3 所需的所有权模型：梯度在哪里累积、何时可以同步、optimizer 看到什么。</p>
+<p>再创建 <code>OptimizerParamScheduler</code>，设置短 warmup 和 cosine decay。<code>optimizer.step()</code> 返回
+<code>update_successful/grad_norm/zero_count</code>。先思考一个容易被日志隐藏的情况：如果发生 overflow
+而参数没有更新，loss 曲线是否仍可能看起来连续？因此本实验把 skipped step 当作需要解释的
+事件，而不是默默写入下一行指标。</p>
+<h2 id="7-loss-75">7. 让 loss 下降成为对机制的解释，而不是庆祝数字（75 分钟）</h2>
+<div class="highlight"><pre><span></span><code>./tutorials/environment/run_local.sh<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>./tutorials/labs/tutorial-02/solution/run.sh
+</code></pre></div>
+
+<p>训练循环的核心顺序应为：</p>
+<div class="code-context">
+<span class="code-path">tutorials/labs/common/mcore_lab/train.py</span>
+<span class="code-step">step · train-loop</span>
+</div>
+
+<div class="highlight"><pre><span></span><code><span class="k">for</span> <span class="n">step</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="n">args</span><span class="o">.</span><span class="n">steps</span><span class="p">):</span>
+    <span class="n">optimizer</span><span class="o">.</span><span class="n">zero_grad</span><span class="p">()</span>
+    <span class="k">for</span> <span class="n">model_chunk</span> <span class="ow">in</span> <span class="n">model_chunks</span><span class="p">:</span>
+        <span class="n">model_chunk</span><span class="o">.</span><span class="n">zero_grad_buffer</span><span class="p">()</span>
+    <span class="n">reduced</span> <span class="o">=</span> <span class="n">schedule</span><span class="p">(</span><span class="o">...</span><span class="p">)</span>
+    <span class="n">update_successful</span><span class="p">,</span> <span class="n">grad_norm</span><span class="p">,</span> <span class="n">_</span> <span class="o">=</span> <span class="n">optimizer</span><span class="o">.</span><span class="n">step</span><span class="p">()</span>
+    <span class="k">if</span> <span class="ow">not</span> <span class="n">update_successful</span><span class="p">:</span>
+        <span class="k">raise</span> <span class="ne">RuntimeError</span><span class="p">(</span><span class="sa">f</span><span class="s2">&quot;optimizer skipped step </span><span class="si">{</span><span class="n">step</span><span class="si">}</span><span class="s2">&quot;</span><span class="p">)</span>
+    <span class="n">scheduler</span><span class="o">.</span><span class="n">step</span><span class="p">(</span><span class="mi">1</span><span class="p">)</span>
+</code></pre></div>
+
+<p>运行前写下三项预测：loss 应朝哪个方向变化、梯度范数可能怎样变化、把学习率放大 100 倍最先
+破坏哪个量。再观察：</p>
+<ul>
+<li>首十步与末十步 loss 中位数。</li>
+<li>global grad norm 是否始终有限。</li>
+<li>tokens/s 与显存峰值。</li>
+<li>把学习率改成 <code>3e-1</code> 后断言在哪一步捕获非有限值。</li>
+</ul>
+<p>实际 200 步中，loss 从 7.6694 降到 0.149756，末首比约 0.0195，远低于 0.70 阈值。这个结果
+支持“forward、backward 和 optimizer update 已经连通”，却完全不支持“模型学会了中文”。固定
+batch 正因为太容易被记住，才适合做机制实验；把它当训练质量报告，会得出相反的误解。</p>
+<p>若你的曲线不降，按因果链排查：先看参数是否真的变化，再看梯度是否非零，再看 schedule 是否
+执行 backward，最后才调整学习率。不要先把阈值改宽；预测与观察的落差正是这节最有价值的
+部分。</p>
+<h2 id="8-60">8. 最终验收：你能安全换掉哪一部分（60 分钟）</h2>
+<p>检查 <code>tutorials/runs/tutorial-02/run-manifest.json</code>，它记录固定 commit、命令、loss 比值、吞吐和
+GPU 信息。这些是可复算的事实；真正的最终验收是你能否预言一次修改会落在哪个责任边界。</p>
+<p>完成三个小改造，每次先写预期再看结果：</p>
+<ol>
+<li>把 <code>num_microbatches</code> 改成 2，并把 iterator 改为两个 microbatch；解释 loss 的缩放位置。</li>
+<li>使用 BF16 运行 20 步，比较参数 dtype、gradient reduction dtype 和 loss dtype。</li>
+<li>不看教程，按调用顺序指出 Transformer layer、schedule、DDP buffer、optimizer 的源码文件。</li>
+</ol>
+<p>最后尝试口头回答：换成分类 loss 应改哪里？把一个 global batch 分成两个 microbatch，loss
+缩放由谁知道？换到 PP=2 后为什么 <code>forward_step</code> 不需要新增通信代码？若能从责任边界推出答案，
+你已经获得独立修改训练器的能力。教程 3 将故意保持 batch 和 loss 不变，只移动 tensor、层、
+序列与 optimizer state 的所有权。</p></div>
+        <section class="completion-card">
+          <span class="completion-icon" aria-hidden="true">✓</span>
+          <div><small>完成本篇后</small><h2>根据责任边界替换模型、loss 或 microbatch 策略。</h2></div>
+          <button class="complete-button" type="button" data-lesson="2">标记为已完成</button>
+        </section>
+        <nav class="page-turns" aria-label="上一篇和下一篇"><a class="page-turn previous" href="01-data-product.html"><small>上一篇</small><strong>← 一个训练样本凭什么可复现、可解释？</strong></a><a class="page-turn next" href="03-eight-gpu-parallelism.html"><small>下一篇</small><strong>八张 GPU 应该切开什么？ →</strong></a></nav>
+      </article>
+    </main>
+    <aside class="page-toc">
+      <strong>本篇目录</strong>
+      <nav><a class="toc-link level-2" href="#0-30">0. 从一段看似熟悉的训练循环开始怀疑（30 分钟）</a>
+<a class="toc-link level-2" href="#1-gpu-60">1. 为什么一张 GPU 也需要一个分布式世界（60 分钟）</a>
+<a class="toc-link level-2" href="#2-75">2. 配置不是参数清单，而是一组可证明的结构约束（75 分钟）</a>
+<a class="toc-link level-2" href="#3-batch-60">3. 把固定 batch 当作训练循环的显微镜（60 分钟）</a>
+<a class="toc-link level-2" href="#4-forward_step-loss-60">4. forward_step 为什么返回一个尚未执行的 loss 函数（60 分钟）</a>
+<a class="toc-link level-2" href="#5-backward-60">5. 找到 backward 的真正所有者（60 分钟）</a>
+<a class="toc-link level-2" href="#6-ddp-buffer-60">6. 一张卡上的 DDP buffer 在为谁准备（60 分钟）</a>
+<a class="toc-link level-2" href="#7-loss-75">7. 让 loss 下降成为对机制的解释，而不是庆祝数字（75 分钟）</a>
+<a class="toc-link level-2" href="#8-60">8. 最终验收：你能安全换掉哪一部分（60 分钟）</a></nav>
+      <a class="back-to-top" href="#">↑ 回到顶部</a>
+    </aside>
+  </div>
+  <div class="sidebar-scrim" aria-hidden="true"></div>
+  
+    <dialog class="search-dialog">
+      <div class="search-box">
+        <label for="site-search"><span aria-hidden="true">⌕</span><span class="sr-only">搜索教程</span></label>
+        <input id="site-search" type="search" autocomplete="off" placeholder="搜索概念、模块或问题…">
+        <button class="search-close" type="button" aria-label="关闭搜索">ESC</button>
+      </div>
+      <div class="search-hint">可以搜索 Router、checkpoint、TP、KV cache…</div>
+      <div class="search-results" aria-live="polite"></div>
+    </dialog>
+    
+  <script src="assets/app.js" defer></script>
+</body>
+</html>

@@ -1,0 +1,345 @@
+{
+    "parallel_runtime_configuration": {
+        "path": ".",
+        "components": [
+            "model_parallel_config.py::ModelParallelConfig",
+            "parallel_state.py::RankGenerator",
+            "enums.py::ModelType"
+        ],
+        "children": {}
+    },
+    "model_execution_parameters": {
+        "path": ".",
+        "components": [
+            "inference_params.py::InferenceParams",
+            "packed_seq_params.py::PackedSeqParams"
+        ],
+        "children": {}
+    },
+    "microbatch_scheduling": {
+        "path": "num_microbatches_calculator.py",
+        "components": [
+            "num_microbatches_calculator.py::NumMicroBatchesCalculator",
+            "num_microbatches_calculator.py::ConstantNumMicroBatchesCalculator",
+            "num_microbatches_calculator.py::RampupBatchsizeNumMicroBatchesCalculator"
+        ],
+        "children": {}
+    },
+    "indexed_dataset_storage": {
+        "path": "datasets/indexed_dataset.py",
+        "components": [
+            "datasets/indexed_dataset.py::DType",
+            "datasets/indexed_dataset.py::_BinReader",
+            "datasets/indexed_dataset.py::_FileBinReader",
+            "datasets/indexed_dataset.py::_MMapBinReader",
+            "datasets/indexed_dataset.py::_IndexReader",
+            "datasets/indexed_dataset.py::_IndexWriter",
+            "datasets/indexed_dataset.py::IndexedDataset",
+            "datasets/indexed_dataset.py::IndexedDatasetBuilder"
+        ],
+        "children": {}
+    },
+    "gpt_dataset_pipeline": {
+        "path": "datasets",
+        "components": [
+            "datasets/megatron_tokenizer.py::MegatronTokenizer",
+            "datasets/utils.py::Split",
+            "datasets/megatron_dataset.py::MegatronDataset",
+            "datasets/blended_megatron_dataset_config.py::BlendedMegatronDatasetConfig",
+            "datasets/blended_dataset.py::BlendedDataset",
+            "datasets/blended_megatron_dataset_builder.py::BlendedMegatronDatasetBuilder",
+            "datasets/gpt_dataset.py::GPTDatasetConfig",
+            "datasets/gpt_dataset.py::GPTDataset"
+        ],
+        "children": {}
+    },
+    "distributed_data_parallel": {
+        "path": "distributed",
+        "components": [
+            "distributed/data_parallel_base.py::_BaseDataParallel",
+            "distributed/distributed_data_parallel_config.py::DistributedDataParallelConfig",
+            "distributed/param_and_grad_buffer.py::BufferType",
+            "distributed/param_and_grad_buffer.py::_ParamAndGradBucket",
+            "distributed/param_and_grad_buffer.py::_ParamAndGradBucketGroup",
+            "distributed/param_and_grad_buffer.py::_ParamAndGradBuffer",
+            "distributed/distributed_data_parallel.py::DistributedDataParallel"
+        ],
+        "children": {}
+    },
+    "tensor_parallel_primitives": {
+        "path": "tensor_parallel",
+        "components": [
+            "tensor_parallel/layers.py::LinearWithFrozenWeight",
+            "tensor_parallel/layers.py::LinearWithGradAccumulationAndAsyncCommunication",
+            "tensor_parallel/layers.py::VocabParallelEmbedding",
+            "tensor_parallel/layers.py::ColumnParallelLinear",
+            "tensor_parallel/layers.py::RowParallelLinear",
+            "tensor_parallel/mappings.py::_CopyToModelParallelRegion",
+            "tensor_parallel/mappings.py::_ReduceFromModelParallelRegion",
+            "tensor_parallel/mappings.py::_ScatterToModelParallelRegion",
+            "tensor_parallel/mappings.py::_GatherFromModelParallelRegion",
+            "tensor_parallel/mappings.py::_ScatterToSequenceParallelRegion",
+            "tensor_parallel/mappings.py::_GatherFromSequenceParallelRegion",
+            "tensor_parallel/mappings.py::_ReduceScatterToSequenceParallelRegion",
+            "tensor_parallel/mappings.py::_AllGatherFromTensorParallelRegion",
+            "tensor_parallel/mappings.py::_ReduceScatterToTensorParallelRegion",
+            "tensor_parallel/mappings.py::_AllToAll",
+            "tensor_parallel/cross_entropy.py::_VocabParallelCrossEntropy",
+            "tensor_parallel/cross_entropy.py::VocabParallelCrossEntropy",
+            "tensor_parallel/random.py::CudaRNGStatesTracker",
+            "tensor_parallel/random.py::CheckpointFunction",
+            "tensor_parallel/utils.py::VocabUtility"
+        ],
+        "children": {}
+    },
+    "transformer_core": {
+        "path": "transformer",
+        "components": [
+            "transformer/transformer_config.py::TransformerConfig",
+            "transformer/spec_utils.py::ModuleSpec",
+            "transformer/module.py::MegatronModule",
+            "transformer/module.py::Float16Module",
+            "transformer/enums.py::AttnType",
+            "transformer/enums.py::AttnMaskType",
+            "transformer/identity_op.py::IdentityFuncOp",
+            "transformer/identity_op.py::IdentityOp",
+            "transformer/torch_norm.py::WrappedTorchNorm",
+            "transformer/attention.py::SelfAttentionSubmodules",
+            "transformer/attention.py::CrossAttentionSubmodules",
+            "transformer/attention.py::Attention",
+            "transformer/attention.py::SelfAttention",
+            "transformer/attention.py::CrossAttention",
+            "transformer/dot_product_attention.py::DotProductAttention",
+            "transformer/mlp.py::MLPSubmodules",
+            "transformer/mlp.py::MLP",
+            "transformer/transformer_layer.py::BaseTransformerLayer",
+            "transformer/transformer_layer.py::TransformerLayerSubmodules",
+            "transformer/transformer_layer.py::TransformerLayer",
+            "transformer/transformer_block.py::TransformerBlockSubmodules",
+            "transformer/transformer_block.py::TransformerBlock"
+        ],
+        "children": {
+            "transformer_core_configuration_and_composition": {
+                "components": [
+                    "transformer/transformer_config.py::TransformerConfig",
+                    "transformer/spec_utils.py::ModuleSpec",
+                    "transformer/module.py::MegatronModule",
+                    "transformer/module.py::Float16Module",
+                    "transformer/enums.py::AttnType",
+                    "transformer/enums.py::AttnMaskType",
+                    "transformer/identity_op.py::IdentityFuncOp",
+                    "transformer/identity_op.py::IdentityOp",
+                    "transformer/torch_norm.py::WrappedTorchNorm"
+                ],
+                "children": {}
+            },
+            "transformer_core_attention_and_mlp": {
+                "components": [
+                    "transformer/attention.py::SelfAttentionSubmodules",
+                    "transformer/attention.py::CrossAttentionSubmodules",
+                    "transformer/attention.py::Attention",
+                    "transformer/attention.py::SelfAttention",
+                    "transformer/attention.py::CrossAttention",
+                    "transformer/dot_product_attention.py::DotProductAttention",
+                    "transformer/mlp.py::MLPSubmodules",
+                    "transformer/mlp.py::MLP"
+                ],
+                "children": {}
+            },
+            "transformer_core_layer_and_block": {
+                "components": [
+                    "transformer/transformer_layer.py::BaseTransformerLayer",
+                    "transformer/transformer_layer.py::TransformerLayerSubmodules",
+                    "transformer/transformer_layer.py::TransformerLayer",
+                    "transformer/transformer_block.py::TransformerBlockSubmodules",
+                    "transformer/transformer_block.py::TransformerBlock"
+                ],
+                "children": {}
+            }
+        }
+    },
+    "mixture_of_experts": {
+        "path": "transformer/moe",
+        "components": [
+            "transformer/moe/moe_layer.py::BaseMoELayer",
+            "transformer/moe/moe_layer.py::MoESubmodules",
+            "transformer/moe/moe_layer.py::MoELayer",
+            "transformer/moe/router.py::Router",
+            "transformer/moe/router.py::TopKRouter",
+            "transformer/moe/experts.py::SequentialMLP",
+            "transformer/moe/experts.py::GroupedMLP",
+            "transformer/moe/experts.py::TEGroupedMLP",
+            "transformer/moe/token_dispatcher.py::MoETokenDispatcher",
+            "transformer/moe/token_dispatcher.py::MoEAllGatherTokenDispatcher",
+            "transformer/moe/token_dispatcher.py::MoEAlltoAllTokenDispatcher",
+            "transformer/moe/shared_experts.py::SharedExpertMLP",
+            "transformer/moe/moe_utils.py::MoEAuxLossAutoScaler"
+        ],
+        "children": {}
+    },
+    "fused_transformer_operations": {
+        "path": "fusions",
+        "components": [
+            "fusions/fused_bias_gelu.py::GeLUFunction",
+            "fusions/fused_bias_geglu.py::GeGLUFunction",
+            "fusions/fused_bias_geglu.py::BiasGeGLUFunction",
+            "fusions/fused_bias_swiglu.py::SwiGLUFunction",
+            "fusions/fused_bias_swiglu.py::BiasSwiGLUFunction",
+            "fusions/fused_cross_entropy.py::_VocabParallelCrossEntropy",
+            "fusions/fused_layer_norm.py::FusedLayerNorm",
+            "fusions/fused_softmax.py::ScaledSoftmax",
+            "fusions/fused_softmax.py::ScaledMaskedSoftmax",
+            "fusions/fused_softmax.py::ScaledUpperTriangMaskedSoftmax",
+            "fusions/fused_softmax.py::FusedScaleMaskSoftmax"
+        ],
+        "children": {}
+    },
+    "transformer_engine_integration": {
+        "path": "extensions/transformer_engine.py",
+        "components": [
+            "extensions/transformer_engine.py::TEDotProductAttention",
+            "extensions/transformer_engine.py::TENorm",
+            "extensions/transformer_engine.py::TEDelayedScaling",
+            "extensions/transformer_engine.py::TELinear",
+            "extensions/transformer_engine.py::TEColumnParallelLinear",
+            "extensions/transformer_engine.py::TERowParallelLinear",
+            "extensions/transformer_engine.py::TELayerNormColumnParallelLinear",
+            "extensions/transformer_engine.py::TEGroupedLinear",
+            "extensions/transformer_engine.py::TEColumnParallelGroupedLinear",
+            "extensions/transformer_engine.py::TERowParallelGroupedLinear",
+            "extensions/transformer_engine.py::TECudaRNGStatesTracker"
+        ],
+        "children": {}
+    },
+    "gpt_language_model": {
+        "path": "models",
+        "components": [
+            "models/common/language_module/language_module.py::LanguageModule",
+            "models/common/embeddings/language_model_embedding.py::LanguageModelEmbedding",
+            "models/common/embeddings/rotary_pos_embedding.py::RotaryEmbedding",
+            "models/gpt/gpt_model.py::GPTModel"
+        ],
+        "children": {}
+    },
+    "optimization": {
+        "path": ".",
+        "components": [
+            "optimizer/optimizer_config.py::OptimizerConfig",
+            "optimizer/grad_scaler.py::MegatronGradScaler",
+            "optimizer/grad_scaler.py::ConstantGradScaler",
+            "optimizer/grad_scaler.py::DynamicGradScaler",
+            "optimizer/optimizer.py::MegatronOptimizer",
+            "optimizer/optimizer.py::MixedPrecisionOptimizer",
+            "optimizer/optimizer.py::FP32Optimizer",
+            "optimizer/optimizer.py::Float16OptimizerWithFloat16Params",
+            "optimizer/optimizer.py::ProxyDict",
+            "optimizer/optimizer.py::ChainedOptimizer",
+            "optimizer/distrib_optimizer.py::Range",
+            "optimizer/distrib_optimizer.py::DistributedOptimizer",
+            "optimizer_param_scheduler.py::OptimizerParamScheduler"
+        ],
+        "children": {}
+    },
+    "distributed_checkpointing": {
+        "path": "dist_checkpointing",
+        "components": [
+            "dist_checkpointing/core.py::CheckpointingConfig",
+            "dist_checkpointing/mapping.py::ShardedBase",
+            "dist_checkpointing/mapping.py::ShardedTensor",
+            "dist_checkpointing/mapping.py::ShardedObject",
+            "dist_checkpointing/mapping.py::ShardedTensorFactory",
+            "dist_checkpointing/mapping.py::LocalNonpersistentObject",
+            "dist_checkpointing/strategies/base.py::StrategyAction",
+            "dist_checkpointing/strategies/base.py::SaveStrategyBase",
+            "dist_checkpointing/strategies/base.py::LoadStrategyBase",
+            "dist_checkpointing/strategies/base.py::SaveCommonStrategy",
+            "dist_checkpointing/strategies/base.py::LoadCommonStrategy",
+            "dist_checkpointing/strategies/base.py::SaveShardedStrategy",
+            "dist_checkpointing/strategies/base.py::AsyncSaveShardedStrategy",
+            "dist_checkpointing/strategies/base.py::LoadShardedStrategy",
+            "dist_checkpointing/strategies/common.py::TorchCommonSaveStrategy",
+            "dist_checkpointing/strategies/common.py::TorchCommonLoadStrategy",
+            "dist_checkpointing/strategies/torch.py::MCoreSavePlan",
+            "dist_checkpointing/strategies/torch.py::MCoreSavePlanner",
+            "dist_checkpointing/strategies/torch.py::MCoreLoadPlanner",
+            "dist_checkpointing/strategies/torch.py::TorchDistSaveShardedStrategy",
+            "dist_checkpointing/strategies/torch.py::TorchDistLoadShardedStrategy",
+            "dist_checkpointing/strategies/async_utils.py::AsyncRequest",
+            "dist_checkpointing/strategies/async_utils.py::_ActiveAsyncRequest",
+            "dist_checkpointing/strategies/async_utils.py::AsyncCallsQueue",
+            "dist_checkpointing/strategies/async_utils.py::DistributedAsyncCaller",
+            "dist_checkpointing/strategies/filesystem_async.py::FileSystemWriterAsync",
+            "dist_checkpointing/strategies/fully_parallel.py::FullyParallelSaveStrategyWrapper",
+            "dist_checkpointing/strategies/fully_parallel.py::FullyParallelLoadStrategyWrapper",
+            "dist_checkpointing/exchange_utils.py::ShardDistribution",
+            "dist_checkpointing/strategies/resharding.py::TensorReformulationMetadata",
+            "dist_checkpointing/validation.py::StrictHandling"
+        ],
+        "children": {
+            "distributed_checkpointing_mapping_and_validation": {
+                "components": [
+                    "dist_checkpointing/core.py::CheckpointingConfig",
+                    "dist_checkpointing/mapping.py::ShardedBase",
+                    "dist_checkpointing/mapping.py::ShardedTensor",
+                    "dist_checkpointing/mapping.py::ShardedObject",
+                    "dist_checkpointing/mapping.py::ShardedTensorFactory",
+                    "dist_checkpointing/mapping.py::LocalNonpersistentObject",
+                    "dist_checkpointing/validation.py::StrictHandling"
+                ],
+                "children": {}
+            },
+            "distributed_checkpointing_strategy_and_torch_backend": {
+                "components": [
+                    "dist_checkpointing/strategies/base.py::StrategyAction",
+                    "dist_checkpointing/strategies/base.py::SaveStrategyBase",
+                    "dist_checkpointing/strategies/base.py::LoadStrategyBase",
+                    "dist_checkpointing/strategies/base.py::SaveCommonStrategy",
+                    "dist_checkpointing/strategies/base.py::LoadCommonStrategy",
+                    "dist_checkpointing/strategies/base.py::SaveShardedStrategy",
+                    "dist_checkpointing/strategies/base.py::AsyncSaveShardedStrategy",
+                    "dist_checkpointing/strategies/base.py::LoadShardedStrategy",
+                    "dist_checkpointing/strategies/common.py::TorchCommonSaveStrategy",
+                    "dist_checkpointing/strategies/common.py::TorchCommonLoadStrategy",
+                    "dist_checkpointing/strategies/torch.py::MCoreSavePlan",
+                    "dist_checkpointing/strategies/torch.py::MCoreSavePlanner",
+                    "dist_checkpointing/strategies/torch.py::MCoreLoadPlanner",
+                    "dist_checkpointing/strategies/torch.py::TorchDistSaveShardedStrategy",
+                    "dist_checkpointing/strategies/torch.py::TorchDistLoadShardedStrategy"
+                ],
+                "children": {
+                    "distributed_checkpointing_strategy_and_torch_backend_distributed_checkpointing_mapping_and_validation": {
+                        "components": [
+                            "dist_checkpointing/core.py::CheckpointingConfig",
+                            "dist_checkpointing/mapping.py::ShardedBase",
+                            "dist_checkpointing/mapping.py::ShardedTensor",
+                            "dist_checkpointing/mapping.py::ShardedObject",
+                            "dist_checkpointing/mapping.py::ShardedTensorFactory",
+                            "dist_checkpointing/mapping.py::LocalNonpersistentObject",
+                            "dist_checkpointing/validation.py::StrictHandling"
+                        ],
+                        "children": {}
+                    }
+                }
+            },
+            "distributed_checkpointing_async_io": {
+                "components": [
+                    "dist_checkpointing/strategies/async_utils.py::AsyncRequest",
+                    "dist_checkpointing/strategies/async_utils.py::_ActiveAsyncRequest",
+                    "dist_checkpointing/strategies/async_utils.py::AsyncCallsQueue",
+                    "dist_checkpointing/strategies/async_utils.py::DistributedAsyncCaller",
+                    "dist_checkpointing/strategies/filesystem_async.py::FileSystemWriterAsync"
+                ],
+                "children": {}
+            },
+            "distributed_checkpointing_fully_parallel_and_resharding": {
+                "components": [
+                    "dist_checkpointing/strategies/fully_parallel.py::FullyParallelSaveStrategyWrapper",
+                    "dist_checkpointing/strategies/fully_parallel.py::FullyParallelLoadStrategyWrapper",
+                    "dist_checkpointing/exchange_utils.py::ShardDistribution",
+                    "dist_checkpointing/strategies/resharding.py::TensorReformulationMetadata"
+                ],
+                "children": {}
+            }
+        }
+    }
+}

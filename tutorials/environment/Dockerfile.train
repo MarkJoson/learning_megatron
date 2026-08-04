@@ -1,0 +1,48 @@
+ARG BASE_IMAGE=nvcr.io/nvidia/pytorch:24.07-py3
+
+FROM ${BASE_IMAGE} AS build_causal_conv1d
+ENV TORCH_CUDA_ARCH_LIST=8.9 CAUSAL_CONV1D_FORCE_BUILD=TRUE
+WORKDIR /opt
+RUN python -m pip wheel -v --no-deps \
+    https://codeload.github.com/Dao-AILab/causal-conv1d/tar.gz/refs/tags/v1.2.2.post1
+
+FROM ${BASE_IMAGE} AS build_grouped_gemm
+ENV TORCH_CUDA_ARCH_LIST=8.9
+WORKDIR /opt
+RUN curl -fsSL \
+      https://codeload.github.com/fanshiqing/grouped_gemm/tar.gz/refs/tags/v1.1.4 \
+      | tar -xz \
+    && curl -fsSL \
+      https://codeload.github.com/NVIDIA/cutlass/tar.gz/8783c41851cd3582490e04e69e0cd756a8c1db7f \
+      | tar -xz --strip-components=1 -C grouped_gemm-1.1.4/third_party/cutlass \
+    && python -m pip wheel -v --no-deps ./grouped_gemm-1.1.4
+
+FROM ${BASE_IMAGE} AS build_mamba_ssm
+ENV TORCH_CUDA_ARCH_LIST=8.9 MAMBA_FORCE_BUILD=TRUE
+WORKDIR /opt
+# Mamba 2.0.3 predates Triton 3, which removed tl.math.log1p.  Keep the
+# numerically equivalent softplus expression while compiling real kernels.
+RUN curl -fsSL \
+      https://codeload.github.com/state-spaces/mamba/tar.gz/refs/tags/v2.0.3 \
+      | tar -xz \
+    && sed -i 's/tl\.math\.log1p(tl\.exp(dt))/tl.log(1.0 + tl.exp(dt))/g' \
+      mamba-2.0.3/mamba_ssm/ops/triton/ssd_chunk_state.py \
+      mamba-2.0.3/mamba_ssm/ops/triton/selective_state_update.py \
+    && python -m pip wheel -v --no-deps ./mamba-2.0.3
+
+FROM ${BASE_IMAGE}
+ARG PYPI_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple
+ENV DEBIAN_FRONTEND=noninteractive \
+    PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONPATH=/workspace/Megatron-LM:/workspace/tutorials/labs/common
+
+COPY tutorials/environment/requirements-train.txt /tmp/mcore-tutorial-requirements.txt
+COPY --from=build_causal_conv1d /opt/causal_conv1d-*.whl /opt/tutorial-wheels/
+COPY --from=build_grouped_gemm /opt/grouped_gemm-*.whl /opt/tutorial-wheels/
+COPY --from=build_mamba_ssm /opt/mamba_ssm-*.whl /opt/tutorial-wheels/
+RUN python -m pip install --index-url "${PYPI_INDEX_URL}" --no-cache-dir \
+      -r /tmp/mcore-tutorial-requirements.txt \
+    && python -m pip install --no-cache-dir --no-deps /opt/tutorial-wheels/*.whl
+
+WORKDIR /workspace

@@ -1,0 +1,36 @@
+{
+  "schema_version": 1,
+  "tutorial": "06-inference-export",
+  "status": "pass",
+  "source_commit": "7ee599a25ca15f042c1087176b73ebddb0566d02",
+  "python": "3.12.3",
+  "gpu": {
+    "name": "NVIDIA GeForce RTX 4090",
+    "capability": [
+      8,
+      9
+    ],
+    "torch": "2.6.0a0+ecf3bae40a.nv25.01"
+  },
+  "command": [
+    "/workspace/tutorials/labs/common/mcore_lab/acceptance.py",
+    "--tutorial",
+    "06-inference-export",
+    "--evidence",
+    "tutorials/evidence/tutorial-06/acceptance-export.json",
+    "--check",
+    "TensorRT-LLM engine build, ModelRunner execution, and first-token parity passed",
+    "--require",
+    "tutorials/evidence/tutorial-06/trtllm.json"
+  ],
+  "elapsed_seconds": 1.538,
+  "metrics": {
+    "checks": [
+      "TensorRT-LLM engine build, ModelRunner execution, and first-token parity passed"
+    ],
+    "required_component_evidence": [
+      "tutorials/evidence/tutorial-06/trtllm.json"
+    ]
+  },
+  "artifacts": {}
+}

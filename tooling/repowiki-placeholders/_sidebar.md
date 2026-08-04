@@ -1,0 +1,21 @@
+# core
+
+- [总览](index.md)
+- [架构](architecture.md)
+- **模块**
+  - [inference](modules/inference.md)
+  - [dist_checkpointing](modules/dist_checkpointing.md)
+  - [root](modules/root.md)
+  - [export](modules/export.md)
+  - [distributed](modules/distributed.md)
+  - [fusions](modules/fusions.md)
+  - [tensor_parallel](modules/tensor_parallel.md)
+  - [optimizer](modules/optimizer.md)
+  - [ssm](modules/ssm.md)
+  - [pipeline_parallel](modules/pipeline_parallel.md)
+  - [extensions](modules/extensions.md)
+  - [transformer](modules/transformer.md)
+  - [models](modules/models.md)
+  - [datasets](modules/datasets.md)
+- [阅读指南](reading-guide.md)
+- [依赖关系](dependencies.md)

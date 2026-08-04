@@ -1,0 +1,34 @@
+--- a/caw/providers/codex.py
++++ b/caw/providers/codex.py
+@@ -255,9 +255,6 @@ class CodexSession:
+ 
+         cmd += self._mcp_config_args()
+ 
+-        # Prompt as positional arg (last)
+-        cmd.append(prompt)
+-
+         # Accumulated state for event processing
+         blocks: list[ContentBlock] = []
+         tool_blocks: dict[str, ToolUse] = {}
+@@ -268,7 +265,7 @@ class CodexSession:
+         try:
+             proc = subprocess.Popen(
+                 cmd,
+-                stdin=subprocess.DEVNULL,
++                stdin=subprocess.PIPE,
+                 stdout=subprocess.PIPE,
+                 stderr=subprocess.PIPE,
+                 text=True,
+@@ -278,6 +275,12 @@ class CodexSession:
+ 
+         _register_process(proc)
+         try:
++            # Codex accepts the prompt on stdin. Avoid passing large source-rich
++            # prompts as argv, which is limited by Linux MAX_ARG_STRLEN.
++            assert proc.stdin is not None
++            proc.stdin.write(prompt)
++            proc.stdin.close()
++
+             # Stream stdout line by line
+             for line in proc.stdout:  # type: ignore[union-attr]
+                 line = line.rstrip("\n")

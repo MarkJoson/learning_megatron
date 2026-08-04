@@ -1,0 +1,67 @@
+--- a/repowiki/core/analyzer.py
++++ b/repowiki/core/analyzer.py
+@@ -24,7 +24,9 @@ from repowiki.llm.prompts import (
+     build_overview_prompt,
+     build_reading_guide_prompt,
+     extract_json,
+ )
++
++CACHE_SCHEMA_VERSION = "lang-v2"
+ 
+ logger = logging.getLogger(__name__)
+ 
+@@ -104,7 +106,7 @@ class Analyzer:
+     async def _generate_overview(
+         self, project: ProjectContext, key_files: str, tree_hash: str
+     ) -> ProjectOverview:
+-        cache_key = f"overview:{tree_hash}"
++        cache_key = f"overview:{CACHE_SCHEMA_VERSION}:{self.language}:{tree_hash}"
+         cached = await self.cache.get(cache_key)
+         if cached:
+             try:
+@@ -187,7 +189,10 @@ class Analyzer:
+                 content_parts.append(content)
+ 
+             files_context = "\n\n".join(files_text_parts)
+-            cache_key = f"module:{name}:{content_hash(''.join(content_parts))}"
++            cache_key = (
++                f"module:{CACHE_SCHEMA_VERSION}:{self.language}:{name}:"
++                f"{content_hash(''.join(content_parts))}"
++            )
+ 
+             cached = await self.cache.get(cache_key)
+             if cached:
+@@ -215,7 +220,7 @@ class Analyzer:
+     async def _generate_architecture(
+         self, project: ProjectContext, key_files: str, tree_hash: str
+     ) -> ArchitectureDiagram:
+-        cache_key = f"arch:{tree_hash}"
++        cache_key = f"arch:{CACHE_SCHEMA_VERSION}:{self.language}:{tree_hash}"
+         cached = await self.cache.get(cache_key)
+         if cached:
+             try:
+@@ -276,7 +281,10 @@ class Analyzer:
+ 
+         # key on the actual prompt inputs so an import-only edit that reshuffles
+         # the ranking also invalidates the cached guide
+-        cache_key = f"guide:{tree_hash}:{content_hash(rankings + module_summaries)}"
++        cache_key = (
++            f"guide:{CACHE_SCHEMA_VERSION}:{self.language}:{tree_hash}:"
++            f"{content_hash(rankings + module_summaries)}"
++        )
+         cached = await self.cache.get(cache_key)
+         if cached:
+             try:
+--- a/repowiki/llm/prompts.py
++++ b/repowiki/llm/prompts.py
+@@ -10,6 +10,9 @@ def _lang_instruction(language: str) -> str:
+     lang_map = {
+         "en": "Respond in English.",
+-        "zh": "请用中文回答。",
++        "zh": (
++            "所有面向读者的自然语言内容和 JSON 字符串值必须使用简体中文；"
++            "代码标识符、文件路径和必要的技术缩写保留英文。不要用英文句子解释。"
++        ),
+         "ja": "日本語で回答してください。",
+         "ko": "한국어로 답변해주세요.",
+     }

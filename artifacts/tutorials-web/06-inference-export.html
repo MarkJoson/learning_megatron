@@ -1,0 +1,405 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="description" content="从同一个 Megatron-Core GPT 出发，让它经历 KV cache、动态批处理、HTTP、FP8 和 TensorRT-LLM 编译；用逐层加强的语义等价性证据，而不是“服务返回 200”证明部署正确。">
+    <meta name="theme-color" content="#0b1020">
+    <title>教程 6：模型不断更换执行形态，还是“同一个模型”吗 · Learning Megatron</title>
+    <link rel="stylesheet" href="assets/styles.css">
+    <script>
+      (() => {
+        const saved = localStorage.getItem('mcore-theme');
+        const dark = window.matchMedia('(prefers-color-scheme: dark)').matches;
+        document.documentElement.dataset.theme = saved || (dark ? 'dark' : 'light');
+      })();
+    </script>
+    </head>
+<body data-page="lesson" data-lesson="6">
+  <div class="reading-progress" aria-hidden="true"><span></span></div>
+  
+    <header class="topbar">
+      <a class="brand" href="index.html" aria-label="Learning Megatron 首页">
+        <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>
+        <span><strong>Learning Megatron</strong><small>CORE v0.10 · 中文实践教程</small></span>
+      </a>
+      <div class="topbar-actions">
+        <button class="icon-button search-trigger" type="button" aria-label="搜索教程">
+          <span aria-hidden="true">⌕</span><kbd>/</kbd>
+        </button>
+        <button class="icon-button theme-toggle" type="button" aria-label="切换深浅色主题">
+          <span class="sun" aria-hidden="true">☼</span><span class="moon" aria-hidden="true">☾</span>
+        </button>
+        <button class="icon-button menu-toggle" type="button" aria-label="打开课程导航" aria-expanded="false">
+          <span aria-hidden="true">☰</span>
+        </button>
+      </div>
+    </header>
+    
+  <div class="site-shell">
+    <aside class="course-sidebar">
+      <div class="course-overview">
+        <a href="index.html">六次源码探索</a>
+        <span><b class="completed-count">0</b> / 6 已完成</span>
+      </div>
+      <nav class="lesson-list" aria-label="教程列表"><a class="lesson-link" data-lesson="1" href="01-data-product.html"><span class="lesson-number">01</span><span class="lesson-link-copy"><small>DATA PIPELINE</small><strong>一个训练样本凭什么可复现、可解释？</strong></span><span class="lesson-state" aria-hidden="true"></span></a>
+<a class="lesson-link" data-lesson="2" href="02-single-gpu-trainer.html"><span class="lesson-number">02</span><span class="lesson-link-copy"><small>TRAINING LOOP</small><strong>forward、backward 与更新究竟由谁控制？</strong></span><span class="lesson-state" aria-hidden="true"></span></a>
+<a class="lesson-link" data-lesson="3" href="03-eight-gpu-parallelism.html"><span class="lesson-number">03</span><span class="lesson-link-copy"><small>PARALLELISM</small><strong>八张 GPU 应该切开什么？</strong></span><span class="lesson-state" aria-hidden="true"></span></a>
+<a class="lesson-link" data-lesson="4" href="04-model-plugins.html"><span class="lesson-number">04</span><span class="lesson-link-copy"><small>MODEL ARCHITECTURE</small><strong>怎样改模型而不复制整座 Transformer？</strong></span><span class="lesson-state" aria-hidden="true"></span></a>
+<a class="lesson-link" data-lesson="5" href="05-checkpoint-recovery.html"><span class="lesson-number">05</span><span class="lesson-link-copy"><small>RESILIENCE</small><strong>怎样证明故障后的第 18 步还是同一步？</strong></span><span class="lesson-state" aria-hidden="true"></span></a>
+<a class="lesson-link is-active" data-lesson="6" href="06-inference-export.html"><span class="lesson-number">06</span><span class="lesson-link-copy"><small>DEPLOYMENT</small><strong>模型换了执行形态后还是同一个模型吗？</strong></span><span class="lesson-state" aria-hidden="true"></span></a></nav>
+      <div class="source-card">
+        <small>固定源码</small>
+        <strong>Megatron-Core v0.10</strong>
+        <code>7ee599a2</code>
+      </div>
+    </aside>
+    <main class="article-main">
+      <article class="tutorial-article">
+        <header class="article-hero">
+          <div class="article-kicker"><span>教程 06</span><b>DEPLOYMENT</b></div>
+          <h1>模型不断更换执行形态，还是“同一个模型”吗</h1>
+          <p>从同一个 Megatron-Core GPT 出发，让它经历 KV cache、动态批处理、HTTP、FP8 和 TensorRT-LLM 编译；用逐层加强的语义等价性证据，而不是“服务返回 200”证明部署正确。</p>
+          <div class="article-meta">
+            <span>◷ 10.5 小时</span>
+            <span>⌁ 本机 + super</span>
+            <span>实跑证据已验证</span>
+          </div>
+          <div class="tag-list"><span>KV Cache</span><span>MCoreEngine</span><span>ModelOpt</span><span>TensorRT-LLM</span></div>
+        </header>
+        <div class="article-body"><h2 id="0-30">0. 训练正确，为什么部署后仍可能变成另一个模型（30 分钟）</h2>
+<p>部署会不断改变执行形态：KV cache 用历史状态代替重复计算，scheduler 把不同请求拼成 batch，
+FP8 改变数值表示，TensorRT-LLM 又重排权重并编译 kernel。每一步都可能保持 shape 和 HTTP 状态
+正常，却让 token 结果悄悄漂移。</p>
+<p>所以本教程的问题不是“怎样导出 engine”，而是：<strong>跨越这些表示变化后，我们凭什么仍称它为
+同一个模型？</strong> 我们把这句话拆成四个强度逐步增加、可单独证伪的判断：</p>
+<ol>
+<li><code>GPTInferenceWrapper</code> 的整段前向与增量 KV cache 给出同一个最后 token logits；</li>
+<li><code>MCoreEngine</code> 对 16 个请求的动态批处理结果与逐个 greedy 请求完全相同；</li>
+<li>ModelOpt 的真实 FP8 calibration 后 logits cosine ≥ 0.98，并产出 TensorRT-LLM checkpoint；</li>
+<li><code>TRTLLMHelper</code> 构建的 engine 被 <code>ModelRunner</code> 真正加载，首个生成 token 与 MCore 一致。</li>
+</ol>
+<p>先写下你认为每一级证据能排除什么、不能排除什么。例如 HTTP 200 只能证明请求边界存活，不能
+证明权重映射正确；首 token 相同能强力约束完整 prompt 前向，却不证明长序列累积误差为零。</p>
+<p>源码航标：<code>inference/model_inference_wrappers/gpt/gpt_inference_wrapper.py</code>、
+<code>inference/engines/mcore_engine.py</code>、<code>inference/text_generation_controllers/</code>、
+<code>inference/modelopt_support/</code> 和 <code>export/trtllm/trtllm_helper.py</code>。从一次请求的视角画出
+<code>HTTP → MCoreEngine → controller → wrapper → GPTModel</code>。后面每一次异常，都可以沿这条链
+判断是输入边界、调度状态、缓存索引还是模型执行出了问题。</p>
+<h2 id="1-45">1. 为什么故意使用随机权重（45 分钟）</h2>
+<p>如果用一个训练良好的模型，我们很容易用“回答看起来通顺”代替精确比较。这里故意固定随机
+权重：它生成的文本没有产品价值，却是一台确定、敏感的测量仪；任何 cache 索引或权重转换错误
+都能直接反映到 logits 与 token 上。</p>
+<p>继续使用教程 1 生成的 SentencePiece 模型，但用一个很薄的 adapter 补上生成控制器所需接口。
+推理模型仍是标准 <code>GPTModel</code>，没有用伪模型或 Transformers 替代。</p>
+<div class="code-context">
+<span class="code-path">tutorials/labs/common/mcore_lab/inference_lab.py</span>
+<span class="code-step">step · generation-tokenizer</span>
+</div>
+
+<div class="highlight"><pre><span></span><code><span class="k">class</span><span class="w"> </span><span class="nc">GenerationTokenizer</span><span class="p">:</span>
+    <span class="k">def</span><span class="w"> </span><span class="fm">__init__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">base</span><span class="p">:</span> <span class="n">SentencePieceMegatronTokenizer</span><span class="p">):</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">base</span> <span class="o">=</span> <span class="n">base</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">vocab_size</span> <span class="o">=</span> <span class="n">base</span><span class="o">.</span><span class="n">vocab_size</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">eod</span> <span class="o">=</span> <span class="n">base</span><span class="o">.</span><span class="n">eod</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">bos</span> <span class="o">=</span> <span class="n">base</span><span class="o">.</span><span class="n">bos</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">pad</span> <span class="o">=</span> <span class="n">base</span><span class="o">.</span><span class="n">pad</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">tokenize</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">text</span><span class="p">:</span> <span class="nb">str</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">list</span><span class="p">[</span><span class="nb">int</span><span class="p">]:</span>
+        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">base</span><span class="o">.</span><span class="n">tokenize</span><span class="p">(</span><span class="n">text</span><span class="p">)</span><span class="o">.</span><span class="n">tolist</span><span class="p">()</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">detokenize</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">ids</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">str</span><span class="p">:</span>
+        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">base</span><span class="o">.</span><span class="n">detokenize</span><span class="p">([</span><span class="nb">int</span><span class="p">(</span><span class="n">token_id</span><span class="p">)</span> <span class="k">for</span> <span class="n">token_id</span> <span class="ow">in</span> <span class="n">ids</span><span class="p">])</span>
+</code></pre></div>
+
+<p>构建 2 层、hidden size 128 的小模型，把 batch×sequence 阈值设为 256。这个人为设置的分界会
+让后续请求跨过动态批处理路径，但仍适合单张 4090 调试。先预测哪些 prompt 组合会越过它；这样
+scheduler 的选择就成为可解释事件，而不是藏在 engine 内部的优化。</p>
+<div class="code-context">
+<span class="code-path">tutorials/labs/common/mcore_lab/inference_lab.py</span>
+<span class="code-step">step · engine-stack</span>
+</div>
+
+<div class="highlight"><pre><span></span><code><span class="n">wrapper_config</span> <span class="o">=</span> <span class="n">InferenceWrapperConfig</span><span class="p">(</span>
+    <span class="n">hidden_size</span><span class="o">=</span><span class="n">hidden_size</span><span class="p">,</span>
+    <span class="n">inference_batch_times_seqlen_threshold</span><span class="o">=</span><span class="mi">256</span><span class="p">,</span>
+    <span class="n">fp32_residual_connection</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span>
+    <span class="n">params_dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">float32</span><span class="p">,</span>
+    <span class="n">padded_vocab_size</span><span class="o">=</span><span class="n">tokenizer</span><span class="o">.</span><span class="n">vocab_size</span><span class="p">,</span>
+<span class="p">)</span>
+<span class="n">wrapper</span> <span class="o">=</span> <span class="n">GPTInferenceWrapper</span><span class="p">(</span><span class="n">model</span><span class="p">,</span> <span class="n">wrapper_config</span><span class="p">)</span>
+<span class="n">controller</span> <span class="o">=</span> <span class="n">SimpleTextGenerationController</span><span class="p">(</span><span class="n">wrapper</span><span class="p">,</span> <span class="n">tokenizer</span><span class="p">)</span>
+<span class="n">engine</span> <span class="o">=</span> <span class="n">MCoreEngine</span><span class="p">(</span><span class="n">controller</span><span class="p">,</span> <span class="n">max_batch_size</span><span class="o">=</span><span class="mi">4</span><span class="p">)</span>
+</code></pre></div>
+
+<p>本实验验证的是执行语义、缓存与导出一致性，不是语言质量。若把“回答是否流畅”当正确性标准，
+反而会掩盖首 token 已经漂移的转换错误。</p>
+<h2 id="2-kv-cache75">2. KV cache：少算了历史，为什么结果不应改变（75 分钟）</h2>
+<p>完整前向在最后一个位置重新计算整个前缀；增量前向保存历史 key/value，只计算最后 token。两条
+路径的计算量不同，但最后位置看到的上下文应完全相同。先把假设写成一句话：如果 cache 的
+sequence offset、mask 与 K/V 内容都正确，最后 token logits 只应有浮点舍入差。</p>
+<p>同一 prompt 先做完整前向，再做 <code>prefix + final token</code> 增量前向。两次都要调用
+<code>prep_model_for_inference</code>，否则前一次实验残留的 cache 会污染对照组。
+验收脚本会关闭 NGC 镜像默认强制开启的 TF32；否则完整序列 GEMM 与单 token GEMM 的不同 shape
+可能产生约 <code>1e-4</code> 量级舍入差，掩盖本节真正要检查的 cache 索引与状态语义。</p>
+<div class="code-context">
+<span class="code-path">tutorials/labs/common/mcore_lab/inference_lab.py</span>
+<span class="code-step">step · kv-cache-equivalence</span>
+</div>
+
+<div class="highlight"><pre><span></span><code><span class="n">wrapper</span><span class="o">.</span><span class="n">prep_model_for_inference</span><span class="p">(</span><span class="n">prompts_tokens</span><span class="o">=</span><span class="n">tokens</span><span class="p">)</span>
+<span class="n">full_input</span> <span class="o">=</span> <span class="n">wrapper</span><span class="o">.</span><span class="n">get_batch_for_context_window</span><span class="p">(</span><span class="mi">0</span><span class="p">,</span> <span class="n">tokens</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">1</span><span class="p">])</span>
+<span class="n">full_logits</span> <span class="o">=</span> <span class="n">wrapper</span><span class="o">.</span><span class="n">run_one_forward_step</span><span class="p">(</span><span class="n">full_input</span><span class="p">)</span>
+
+<span class="n">wrapper</span><span class="o">.</span><span class="n">prep_model_for_inference</span><span class="p">(</span><span class="n">prompts_tokens</span><span class="o">=</span><span class="n">tokens</span><span class="p">)</span>
+<span class="n">prefix</span> <span class="o">=</span> <span class="n">wrapper</span><span class="o">.</span><span class="n">get_batch_for_context_window</span><span class="p">(</span><span class="mi">0</span><span class="p">,</span> <span class="n">tokens</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">1</span><span class="p">]</span> <span class="o">-</span> <span class="mi">1</span><span class="p">)</span>
+<span class="n">wrapper</span><span class="o">.</span><span class="n">run_one_forward_step</span><span class="p">(</span><span class="n">prefix</span><span class="p">)</span>
+<span class="n">final_token</span> <span class="o">=</span> <span class="n">wrapper</span><span class="o">.</span><span class="n">get_batch_for_context_window</span><span class="p">(</span><span class="n">tokens</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">1</span><span class="p">]</span> <span class="o">-</span> <span class="mi">1</span><span class="p">,</span> <span class="n">tokens</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">1</span><span class="p">])</span>
+<span class="n">cached_logits</span> <span class="o">=</span> <span class="n">wrapper</span><span class="o">.</span><span class="n">run_one_forward_step</span><span class="p">(</span><span class="n">final_token</span><span class="p">)</span>
+<span class="n">torch</span><span class="o">.</span><span class="n">testing</span><span class="o">.</span><span class="n">assert_close</span><span class="p">(</span><span class="n">full_logits</span><span class="p">[:,</span> <span class="o">-</span><span class="mi">1</span><span class="p">],</span> <span class="n">cached_logits</span><span class="p">[:,</span> <span class="o">-</span><span class="mi">1</span><span class="p">],</span> <span class="n">atol</span><span class="o">=</span><span class="mf">1e-4</span><span class="p">,</span> <span class="n">rtol</span><span class="o">=</span><span class="mf">1e-4</span><span class="p">)</span>
+</code></pre></div>
+
+<p>实跑最大绝对误差为 <code>2.384e-7</code>，比 <code>1e-4</code> 容差小得多。这个数字支持等价性假设，但还应验证
+断言真的敏感：暂时注释第二次 <code>prep_model_for_inference</code>，残留 cache 会让比较失败。此时沿
+context window 起止位置、attention mask shape 和 sequence offset 解释差异，再恢复实现。故障
+实验使“prep 必须调用”从规则变成了对状态生命周期的理解。</p>
+<h2 id="3-batching75">3. 动态 batching：同一请求换了同伴，答案能不变吗（75 分钟）</h2>
+<p>动态 batching 的承诺很强：一个请求与谁同时运行、等待了几轮，都不应改变它的 greedy 结果。
+构造 16 个不同中文 prompt，batch 上限为 4，因此引擎必须经历多轮调度。固定 <code>top_k=1</code> 排除
+采样随机性；先预测每个请求可能经历的 waiting → active → completed 路径，再比较批量与串行。</p>
+<div class="code-context">
+<span class="code-path">tutorials/labs/common/mcore_lab/inference_lab.py</span>
+<span class="code-step">step · dynamic-batching</span>
+</div>
+
+<div class="highlight"><pre><span></span><code><span class="n">params</span> <span class="o">=</span> <span class="n">CommonInferenceParams</span><span class="p">(</span>
+    <span class="n">num_tokens_to_generate</span><span class="o">=</span><span class="mi">8</span><span class="p">,</span>
+    <span class="n">top_k</span><span class="o">=</span><span class="mi">1</span><span class="p">,</span>
+    <span class="n">top_p</span><span class="o">=</span><span class="mf">0.0</span><span class="p">,</span>
+    <span class="n">temperature</span><span class="o">=</span><span class="mf">1.0</span><span class="p">,</span>
+<span class="p">)</span>
+<span class="n">batched</span> <span class="o">=</span> <span class="nb">list</span><span class="p">(</span><span class="n">engine</span><span class="o">.</span><span class="n">generate</span><span class="p">(</span><span class="n">prompts</span><span class="p">,</span> <span class="n">common_inference_params</span><span class="o">=</span><span class="n">params</span><span class="p">))</span>
+<span class="k">assert</span> <span class="nb">all</span><span class="p">(</span><span class="n">request</span><span class="o">.</span><span class="n">status</span> <span class="o">==</span> <span class="n">Status</span><span class="o">.</span><span class="n">COMPLETED</span> <span class="k">for</span> <span class="n">request</span> <span class="ow">in</span> <span class="n">batched</span><span class="p">)</span>
+<span class="n">sequential</span> <span class="o">=</span> <span class="p">[]</span>
+<span class="k">for</span> <span class="n">text</span> <span class="ow">in</span> <span class="n">prompts</span><span class="p">:</span>
+    <span class="n">newest</span> <span class="o">=</span> <span class="nb">list</span><span class="p">(</span><span class="n">sequential_engine</span><span class="o">.</span><span class="n">generate</span><span class="p">([</span><span class="n">text</span><span class="p">],</span> <span class="n">common_inference_params</span><span class="o">=</span><span class="n">params</span><span class="p">))[</span><span class="o">-</span><span class="mi">1</span><span class="p">]</span>
+    <span class="n">sequential</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">newest</span><span class="o">.</span><span class="n">generated_text</span><span class="p">)</span>
+<span class="k">assert</span> <span class="p">[</span><span class="n">request</span><span class="o">.</span><span class="n">generated_text</span> <span class="k">for</span> <span class="n">request</span> <span class="ow">in</span> <span class="n">batched</span><span class="p">]</span> <span class="o">==</span> <span class="n">sequential</span>
+</code></pre></div>
+
+<p>阅读 <code>InferenceRequest</code> 的状态转换，以及 <code>MCoreEngine.run_engine</code> 如何把 active、waiting、completed
+请求交给 scheduler。练习分别把 <code>max_batch_size</code> 改为 1、2、8，结果必须不变；性能可以变。
+这里会遇到一个不像“模型错误”的偏差：v0.10 的 <code>completed_request_pool</code> 会累积历史，
+<code>generate()</code> 返回的是整个池的 values view；
+因此先用 <code>list(...)</code> 冻结批量结果，并用独立的 <code>max_batch_size=1</code> engine 做单请求对照；每次只取
+最后一个新增项。HTTP request/response 边界同样只返回本次新增的最后 N 项。</p>
+<p>如果结果数量不断增加而 token 内容仍对，不要去调浮点容差；那是请求生命周期与返回视图的
+口径问题。这个意外帮助我们把模型语义和 scheduler 状态分开。修正口径后，16 个批量结果与串行
+结果逐项相同。</p>
+<h2 id="4-http-60">4. HTTP 层保护的是哪一类正确性（60 分钟）</h2>
+<p>HTTP 层无法修复错误 logits，但它能阻止无界输入把内部状态机拖入未定义区域。服务只暴露生成
+参数，不暴露 Python 对象或模型路径；拒绝空 prompt、错误类型和大于 64 的生成长度。先分别
+预测这些输入应属于 4xx 还是 5xx，再写边界：</p>
+<div class="code-context">
+<span class="code-path">tutorials/labs/common/mcore_lab/service.py</span>
+<span class="code-step">step · http-contract</span>
+</div>
+
+<div class="highlight"><pre><span></span><code><span class="nd">@app</span><span class="o">.</span><span class="n">post</span><span class="p">(</span><span class="s2">&quot;/v1/generate&quot;</span><span class="p">)</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">generate</span><span class="p">():</span>
+    <span class="n">payload</span> <span class="o">=</span> <span class="n">request</span><span class="o">.</span><span class="n">get_json</span><span class="p">(</span><span class="n">force</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+    <span class="n">prompts</span> <span class="o">=</span> <span class="n">payload</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">&quot;prompts&quot;</span><span class="p">)</span>
+    <span class="k">if</span> <span class="ow">not</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">prompts</span><span class="p">,</span> <span class="nb">list</span><span class="p">)</span> <span class="ow">or</span> <span class="ow">not</span> <span class="n">prompts</span> <span class="ow">or</span> <span class="ow">not</span> <span class="nb">all</span><span class="p">(</span><span class="nb">isinstance</span><span class="p">(</span><span class="n">x</span><span class="p">,</span> <span class="nb">str</span><span class="p">)</span> <span class="k">for</span> <span class="n">x</span> <span class="ow">in</span> <span class="n">prompts</span><span class="p">):</span>
+        <span class="k">return</span> <span class="n">jsonify</span><span class="p">({</span><span class="s2">&quot;error&quot;</span><span class="p">:</span> <span class="s2">&quot;prompts must be a non-empty list of strings&quot;</span><span class="p">}),</span> <span class="mi">400</span>
+    <span class="n">max_new_tokens</span> <span class="o">=</span> <span class="nb">int</span><span class="p">(</span><span class="n">payload</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">&quot;max_new_tokens&quot;</span><span class="p">,</span> <span class="mi">8</span><span class="p">))</span>
+    <span class="k">if</span> <span class="ow">not</span> <span class="mi">1</span> <span class="o">&lt;=</span> <span class="n">max_new_tokens</span> <span class="o">&lt;=</span> <span class="mi">64</span><span class="p">:</span>
+        <span class="k">return</span> <span class="n">jsonify</span><span class="p">({</span><span class="s2">&quot;error&quot;</span><span class="p">:</span> <span class="s2">&quot;max_new_tokens must be in [1, 64]&quot;</span><span class="p">}),</span> <span class="mi">400</span>
+    <span class="n">results</span> <span class="o">=</span> <span class="n">engine</span><span class="o">.</span><span class="n">generate</span><span class="p">(</span>
+        <span class="n">prompts</span><span class="p">,</span>
+        <span class="n">common_inference_params</span><span class="o">=</span><span class="n">CommonInferenceParams</span><span class="p">(</span>
+            <span class="n">num_tokens_to_generate</span><span class="o">=</span><span class="n">max_new_tokens</span><span class="p">,</span>
+            <span class="n">top_k</span><span class="o">=</span><span class="nb">int</span><span class="p">(</span><span class="n">payload</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">&quot;top_k&quot;</span><span class="p">,</span> <span class="mi">1</span><span class="p">)),</span>
+        <span class="p">),</span>
+    <span class="p">)</span>
+</code></pre></div>
+
+<p>先由自动验收调用 test client；再手动启动服务：</p>
+<div class="highlight"><pre><span></span><code>./tutorials/environment/run_local.sh<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>torchrun<span class="w"> </span>--standalone<span class="w"> </span>--nproc-per-node<span class="o">=</span><span class="m">1</span><span class="w"> </span>-m<span class="w"> </span>mcore_lab.service<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--tokenizer<span class="w"> </span>tutorials/data/wiki-zh/mcore_zh.model<span class="w"> </span>--port<span class="w"> </span><span class="m">8080</span>
+</code></pre></div>
+
+<p>进程内 test client 让异常不会被“curl 返回 200”掩盖。随后另开终端发送合法和非法请求，记录
+HTTP 状态、生成 token 数与耗时。实验服务绑定
+<code>127.0.0.1</code>，没有认证、限流和多 worker 协调，不应直接暴露到公网。</p>
+<h2 id="5-fp890">5. FP8：允许数值近似，但近似到什么程度（90 分钟）</h2>
+<p>FP8 用更少的位表示激活和权重，性能收益来自硬件 kernel，但表示范围与精度也会改变。它不是
+简单的 <code>.to(torch.float8_*)</code>：校准需要观察真实输入范围，决定量化尺度。我们的假设不再是逐值
+相等，而是全 logits 方向高度一致、top-1 大部分不变。</p>
+<p>本教程使用 v0.10 的 ModelOpt layer spec 和
+state-dict hook，把 TE GPT 权重装入可量化模型，然后运行四轮真实 calibration forward。</p>
+<div class="code-context">
+<span class="code-path">tutorials/labs/common/mcore_lab/quantize_lab.py</span>
+<span class="code-step">step · modelopt-fp8</span>
+</div>
+
+<div class="highlight"><pre><span></span><code><span class="n">reference</span> <span class="o">=</span> <span class="n">make_model</span><span class="p">(</span><span class="n">get_gpt_layer_with_transformer_engine_spec</span><span class="p">())</span>
+<span class="n">quantized</span> <span class="o">=</span> <span class="n">make_model</span><span class="p">(</span><span class="n">get_gpt_layer_modelopt_spec</span><span class="p">())</span>
+<span class="n">handle</span> <span class="o">=</span> <span class="n">quantized</span><span class="o">.</span><span class="n">_register_load_state_dict_pre_hook</span><span class="p">(</span><span class="n">mcore_gpt_load_te_state_dict_pre_hook</span><span class="p">)</span>
+<span class="n">quantized</span><span class="o">.</span><span class="n">load_state_dict</span><span class="p">(</span><span class="n">reference</span><span class="o">.</span><span class="n">state_dict</span><span class="p">())</span>
+<span class="n">handle</span><span class="o">.</span><span class="n">remove</span><span class="p">()</span>
+
+<span class="n">config</span> <span class="o">=</span> <span class="n">mtq</span><span class="o">.</span><span class="n">FP8_DEFAULT_CFG</span>
+<span class="n">config</span><span class="p">[</span><span class="s2">&quot;quant_cfg&quot;</span><span class="p">][</span><span class="s2">&quot;*output_layer*&quot;</span><span class="p">]</span> <span class="o">=</span> <span class="p">{</span><span class="s2">&quot;enable&quot;</span><span class="p">:</span> <span class="kc">False</span><span class="p">}</span>
+<span class="n">mtq</span><span class="o">.</span><span class="n">quantize</span><span class="p">(</span><span class="n">quantized</span><span class="p">,</span> <span class="n">config</span><span class="p">,</span> <span class="n">calibration_loop</span><span class="p">)</span>
+</code></pre></div>
+
+<p>先预测输出层也量化会把误差直接放大到哪个决策，再将其保持非量化。实跑全 logits cosine 为
+<code>0.99948084</code>，top-1 agreement 为 <code>0.90625</code>。这两个数说明“整体方向很接近”不等于“每个位置的
+argmax 都相同”，也解释了为什么需要同时记录连续指标与离散决策。</p>
+<p>cosine 低于 0.98 时立即失败。随后调用
+<code>export_tensorrt_llm_checkpoint</code>，确认输出目录不是空目录。不要把导出成功误称为 engine 已构建：
+这里得到的是 TensorRT-LLM checkpoint，下一步才产生 plan/engine。</p>
+<h2 id="6-75">6. 权重名字相同，不代表布局相同（75 分钟）</h2>
+<p>TensorRT-LLM 依赖与训练栈隔离，因此切换到固定的 export 容器。<code>core_v0.10.0</code> 发布于
+2025-02-17，其 helper 使用模型专用 config 和新版 token builder API；基础镜像因此固定为同期、
+搭载 TensorRT-LLM 0.17.0 的
+<code>nvcr.io/nvidia/tritonserver:25.01-trtllm-python-py3</code>（见
+<a href="https://docs.nvidia.com/deeplearning/triton-inference-server/user-guide/docs/introduction/compatibility.html">NVIDIA release compatibility matrix</a>）。先让 helper 根据 MCore
+模型配置生成一组权重与一份 pretrained config；TP=1 时数量必须都为 1。</p>
+<div class="code-context">
+<span class="code-path">tutorials/labs/common/mcore_lab/export_lab.py</span>
+<span class="code-step">step · mcore-to-trtllm</span>
+</div>
+
+<div class="highlight"><pre><span></span><code><span class="n">helper</span> <span class="o">=</span> <span class="n">helper_for</span><span class="p">(</span><span class="n">model</span><span class="p">)</span>
+<span class="n">weights</span><span class="p">,</span> <span class="n">configs</span> <span class="o">=</span> <span class="n">helper</span><span class="o">.</span><span class="n">get_trtllm_pretrained_config_and_model_weights</span><span class="p">(</span>
+    <span class="n">model_state_dict</span><span class="o">=</span><span class="n">model</span><span class="o">.</span><span class="n">state_dict</span><span class="p">(),</span>
+    <span class="n">dtype</span><span class="o">=</span><span class="n">DataType</span><span class="o">.</span><span class="n">float16</span><span class="p">,</span>
+    <span class="n">export_config</span><span class="o">=</span><span class="n">ExportConfig</span><span class="p">(</span><span class="n">inference_tp_size</span><span class="o">=</span><span class="mi">1</span><span class="p">),</span>
+<span class="p">)</span>
+<span class="k">assert</span> <span class="nb">len</span><span class="p">(</span><span class="n">weights</span><span class="p">)</span> <span class="o">==</span> <span class="nb">len</span><span class="p">(</span><span class="n">configs</span><span class="p">)</span> <span class="o">==</span> <span class="mi">1</span>
+</code></pre></div>
+
+<p>MCore 和 TensorRT-LLM 都有 QKV、MLP 与 embedding，但 fused 维度的顺序和分片布局未必相同。
+转换代码真正承担的是语义映射，而不是复制文件。先为一个 QKV tensor 手算 reshape/transpose
+后的 shape，再对照 <code>TRTLLMHelper</code> 中 QKV、gated MLP、embedding/output layer 的映射。若只
+根据“没有抛异常”判断，元素数相同但顺序错误的权重也能顺利生成 engine。</p>
+<h2 id="7-engine-90">7. Engine 能加载之后，还要证明它算的是谁（90 分钟）</h2>
+<p>构建时显式给出 shape 上界与插件选择；engine 输出目录必须是新目录，以免旧 plan 混入本次
+验收。</p>
+<div class="code-context">
+<span class="code-path">tutorials/labs/common/mcore_lab/export_lab.py</span>
+<span class="code-step">step · build-engine</span>
+</div>
+
+<div class="highlight"><pre><span></span><code><span class="n">helper</span><span class="o">.</span><span class="n">build_and_save_engine</span><span class="p">(</span>
+    <span class="n">max_input_len</span><span class="o">=</span><span class="mi">32</span><span class="p">,</span>
+    <span class="n">max_output_len</span><span class="o">=</span><span class="mi">8</span><span class="p">,</span>
+    <span class="n">max_batch_size</span><span class="o">=</span><span class="mi">4</span><span class="p">,</span>
+    <span class="n">engine_dir</span><span class="o">=</span><span class="nb">str</span><span class="p">(</span><span class="n">engine_dir</span><span class="p">),</span>
+    <span class="n">trtllm_model_weights</span><span class="o">=</span><span class="n">weights</span><span class="p">[</span><span class="mi">0</span><span class="p">],</span>
+    <span class="n">trtllm_model_config</span><span class="o">=</span><span class="n">configs</span><span class="p">[</span><span class="mi">0</span><span class="p">],</span>
+    <span class="n">paged_kv_cache</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span>
+    <span class="n">remove_input_padding</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span>
+    <span class="n">max_seq_len</span><span class="o">=</span><span class="mi">40</span><span class="p">,</span>
+    <span class="n">max_beam_width</span><span class="o">=</span><span class="mi">1</span><span class="p">,</span>
+    <span class="n">gpt_attention_plugin</span><span class="o">=</span><span class="s2">&quot;auto&quot;</span><span class="p">,</span>
+    <span class="n">gemm_plugin</span><span class="o">=</span><span class="s2">&quot;auto&quot;</span><span class="p">,</span>
+<span class="p">)</span>
+</code></pre></div>
+
+<p>随后用 <code>tensorrt_llm.runtime.ModelRunner.from_dir</code> 加载该目录并真实生成 4 个 token。0.17 的
+Python runtime 用装饰器把参数包装为 <code>**kwargs</code>，不能依靠 <code>inspect.signature</code> 判断长度参数；
+参考实现显式传入 <code>max_new_tokens=4</code>，并根据返回的 <code>sequence_lengths</code> 去掉预分配 padding。</p>
+<div class="code-context">
+<span class="code-path">tutorials/labs/common/mcore_lab/export_lab.py</span>
+<span class="code-step">step · runtime-parity</span>
+</div>
+
+<div class="highlight"><pre><span></span><code><span class="n">sequence</span> <span class="o">=</span> <span class="n">generated_ids</span><span class="p">(</span><span class="n">engine_dir</span><span class="p">,</span> <span class="n">prompt</span><span class="p">,</span> <span class="n">eos</span><span class="o">=</span><span class="mi">2</span><span class="p">,</span> <span class="n">pad</span><span class="o">=</span><span class="mi">0</span><span class="p">)</span>
+<span class="n">first_generated</span> <span class="o">=</span> <span class="n">sequence</span><span class="p">[</span><span class="nb">len</span><span class="p">(</span><span class="n">prompt</span><span class="p">)]</span>
+<span class="k">if</span> <span class="n">first_generated</span> <span class="o">!=</span> <span class="n">reference_first</span><span class="p">:</span>
+    <span class="k">raise</span> <span class="ne">AssertionError</span><span class="p">(</span>
+        <span class="sa">f</span><span class="s2">&quot;TensorRT first token </span><span class="si">{</span><span class="n">first_generated</span><span class="si">}</span><span class="s2"> != MCore first token </span><span class="si">{</span><span class="n">reference_first</span><span class="si">}</span><span class="s2">&quot;</span>
+    <span class="p">)</span>
+</code></pre></div>
+
+<p>首 token 是同一 prompt 完整前向后的 argmax，不受后续自回归误差累积影响，因此是权重映射与
+runtime 语义的最小强断言。实跑时 MCore 与 TRT-LLM 的首 token 都是 <code>245</code>，engine 随后生成
+<code>[245, 13, 435, 394]</code>；目录包含 2 个真实文件，共 698,880 bytes。文件大小证明 engine 不是空壳，
+首 token 等价证明它至少在这个 prompt 上保持了关键语义，二者缺一不可。</p>
+<p>若首 token 不同，先从 tokenizer IDs、权重 transpose、dtype 和 plugin 配置逐层缩小范围，不要
+用“随机模型本来就乱”解释。随机权重的 argmax 同样是确定事实。最后分别预热 5 次、计时 20 次，
+记录 P50；性能用于认识当前系统，不设跨机器硬阈值。</p>
+<h2 id="8-60">8. 为什么环境版本也是模型语义的一部分（60 分钟）</h2>
+<p>训练侧推理、动态 batching、HTTP 和 FP8 在 train image 中运行：</p>
+<div class="highlight"><pre><span></span><code>./tutorials/environment/run_local.sh<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>./tutorials/labs/tutorial-06/solution/run_inference.sh
+</code></pre></div>
+
+<p>engine 构建与运行在 export image 中运行：</p>
+<div class="highlight"><pre><span></span><code><span class="nv">MCORE_TUTORIAL_IMAGE</span><span class="o">=</span>learning-megatron:export-v0.10<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>./tutorials/environment/run_local.sh<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>./tutorials/labs/tutorial-06/solution/run_export.sh
+</code></pre></div>
+
+<p>这里固定 TensorRT-LLM 0.17 不是为了让读者背版本号，而是因为 helper API、builder 参数和 plugin
+语义会随版本变化。环境版本进入 evidence，才能区分“模型转换错了”和“运行时协议已经变化”。
+若本机显存压力过大，可以把相同命令交给 <code>run_super.sh</code>；不能把 export 步骤缩成“仅检查
+checkpoint 文件”。最终验收会复算：</p>
+<ul>
+<li>KV cache 最后 token 最大绝对误差 ≤ <code>1e-4</code>；</li>
+<li>16 个动态批处理请求全部 <code>COMPLETED</code>，且 greedy 文本逐项等于串行结果；</li>
+<li>HTTP 合法请求返回 4 个结果，非法请求返回 400；</li>
+<li>FP8 logits cosine ≥ 0.98，ModelOpt checkpoint 包含真实权重文件；</li>
+<li>engine 目录存在真实 plan/config 文件，并被 <code>ModelRunner</code> 加载；</li>
+<li>MCore 与 TensorRT-LLM 的首个生成 token 完全相等；</li>
+<li>三份脱敏 evidence 分别记录 inference、ModelOpt 和 TensorRT-LLM 的命令、版本、GPU 与指标。</li>
+</ul>
+<h2 id="9-30">9. 复盘：你现在能独立判断哪一层出了问题（30 分钟）</h2>
+<p>回看整条链：KV cache 比较执行状态，动态 batching 比较调度不变量，HTTP 验证输入边界，FP8
+测量数值近似，首 token 检验权重映射与 runtime。现在设想“HTTP 200，但第 5 个请求比串行多一
+条结果”和“批量一致，但 TRT 首 token 改变”两个事故，说明你会从哪一层开始调查以及为什么。</p>
+<p>真正生产化还需 checkpoint 加载、请求取消、streaming、并发 worker 协调、长度预算、鉴权、监控
+和滚动发布。把它们分别放进 controller、scheduler、wrapper、runtime 或 HTTP 层，并为每项设计
+一个可证伪的不变量。若你能这样扩展，而不是把逻辑堆进 route handler，就已经具备把新模型安全
+带过部署边界的能力。</p></div>
+        <section class="completion-card">
+          <span class="completion-icon" aria-hidden="true">✓</span>
+          <div><small>完成本篇后</small><h2>为 KV cache、动态 batching、FP8 和 TensorRT-LLM 建立等价性证据。</h2></div>
+          <button class="complete-button" type="button" data-lesson="6">标记为已完成</button>
+        </section>
+        <nav class="page-turns" aria-label="上一篇和下一篇"><a class="page-turn previous" href="05-checkpoint-recovery.html"><small>上一篇</small><strong>← 怎样证明故障后的第 18 步还是同一步？</strong></a><a class="page-turn next" href="index.html"><small>完成旅程</small><strong>回到学习路线 →</strong></a></nav>
+      </article>
+    </main>
+    <aside class="page-toc">
+      <strong>本篇目录</strong>
+      <nav><a class="toc-link level-2" href="#0-30">0. 训练正确，为什么部署后仍可能变成另一个模型（30 分钟）</a>
+<a class="toc-link level-2" href="#1-45">1. 为什么故意使用随机权重（45 分钟）</a>
+<a class="toc-link level-2" href="#2-kv-cache75">2. KV cache：少算了历史，为什么结果不应改变（75 分钟）</a>
+<a class="toc-link level-2" href="#3-batching75">3. 动态 batching：同一请求换了同伴，答案能不变吗（75 分钟）</a>
+<a class="toc-link level-2" href="#4-http-60">4. HTTP 层保护的是哪一类正确性（60 分钟）</a>
+<a class="toc-link level-2" href="#5-fp890">5. FP8：允许数值近似，但近似到什么程度（90 分钟）</a>
+<a class="toc-link level-2" href="#6-75">6. 权重名字相同，不代表布局相同（75 分钟）</a>
+<a class="toc-link level-2" href="#7-engine-90">7. Engine 能加载之后，还要证明它算的是谁（90 分钟）</a>
+<a class="toc-link level-2" href="#8-60">8. 为什么环境版本也是模型语义的一部分（60 分钟）</a>
+<a class="toc-link level-2" href="#9-30">9. 复盘：你现在能独立判断哪一层出了问题（30 分钟）</a></nav>
+      <a class="back-to-top" href="#">↑ 回到顶部</a>
+    </aside>
+  </div>
+  <div class="sidebar-scrim" aria-hidden="true"></div>
+  
+    <dialog class="search-dialog">
+      <div class="search-box">
+        <label for="site-search"><span aria-hidden="true">⌕</span><span class="sr-only">搜索教程</span></label>
+        <input id="site-search" type="search" autocomplete="off" placeholder="搜索概念、模块或问题…">
+        <button class="search-close" type="button" aria-label="关闭搜索">ESC</button>
+      </div>
+      <div class="search-hint">可以搜索 Router、checkpoint、TP、KV cache…</div>
+      <div class="search-results" aria-live="polite"></div>
+    </dialog>
+    
+  <script src="assets/app.js" defer></script>
+</body>
+</html>

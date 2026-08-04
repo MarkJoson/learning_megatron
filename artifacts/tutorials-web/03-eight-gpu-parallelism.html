@@ -1,0 +1,324 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="description" content="业务 batch 和 loss 不变，把同一次计算分别按样本、hidden、层、序列和参数状态切开； 最终能根据内存瓶颈与通信代价选择 topology，而不是照抄一组启动参数。">
+    <meta name="theme-color" content="#0b1020">
+    <title>教程 3：八张 GPU 并不等于八倍速度——为模型选择并行方式 · Learning Megatron</title>
+    <link rel="stylesheet" href="assets/styles.css">
+    <script>
+      (() => {
+        const saved = localStorage.getItem('mcore-theme');
+        const dark = window.matchMedia('(prefers-color-scheme: dark)').matches;
+        document.documentElement.dataset.theme = saved || (dark ? 'dark' : 'light');
+      })();
+    </script>
+    </head>
+<body data-page="lesson" data-lesson="3">
+  <div class="reading-progress" aria-hidden="true"><span></span></div>
+  
+    <header class="topbar">
+      <a class="brand" href="index.html" aria-label="Learning Megatron 首页">
+        <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>
+        <span><strong>Learning Megatron</strong><small>CORE v0.10 · 中文实践教程</small></span>
+      </a>
+      <div class="topbar-actions">
+        <button class="icon-button search-trigger" type="button" aria-label="搜索教程">
+          <span aria-hidden="true">⌕</span><kbd>/</kbd>
+        </button>
+        <button class="icon-button theme-toggle" type="button" aria-label="切换深浅色主题">
+          <span class="sun" aria-hidden="true">☼</span><span class="moon" aria-hidden="true">☾</span>
+        </button>
+        <button class="icon-button menu-toggle" type="button" aria-label="打开课程导航" aria-expanded="false">
+          <span aria-hidden="true">☰</span>
+        </button>
+      </div>
+    </header>
+    
+  <div class="site-shell">
+    <aside class="course-sidebar">
+      <div class="course-overview">
+        <a href="index.html">六次源码探索</a>
+        <span><b class="completed-count">0</b> / 6 已完成</span>
+      </div>
+      <nav class="lesson-list" aria-label="教程列表"><a class="lesson-link" data-lesson="1" href="01-data-product.html"><span class="lesson-number">01</span><span class="lesson-link-copy"><small>DATA PIPELINE</small><strong>一个训练样本凭什么可复现、可解释？</strong></span><span class="lesson-state" aria-hidden="true"></span></a>
+<a class="lesson-link" data-lesson="2" href="02-single-gpu-trainer.html"><span class="lesson-number">02</span><span class="lesson-link-copy"><small>TRAINING LOOP</small><strong>forward、backward 与更新究竟由谁控制？</strong></span><span class="lesson-state" aria-hidden="true"></span></a>
+<a class="lesson-link is-active" data-lesson="3" href="03-eight-gpu-parallelism.html"><span class="lesson-number">03</span><span class="lesson-link-copy"><small>PARALLELISM</small><strong>八张 GPU 应该切开什么？</strong></span><span class="lesson-state" aria-hidden="true"></span></a>
+<a class="lesson-link" data-lesson="4" href="04-model-plugins.html"><span class="lesson-number">04</span><span class="lesson-link-copy"><small>MODEL ARCHITECTURE</small><strong>怎样改模型而不复制整座 Transformer？</strong></span><span class="lesson-state" aria-hidden="true"></span></a>
+<a class="lesson-link" data-lesson="5" href="05-checkpoint-recovery.html"><span class="lesson-number">05</span><span class="lesson-link-copy"><small>RESILIENCE</small><strong>怎样证明故障后的第 18 步还是同一步？</strong></span><span class="lesson-state" aria-hidden="true"></span></a>
+<a class="lesson-link" data-lesson="6" href="06-inference-export.html"><span class="lesson-number">06</span><span class="lesson-link-copy"><small>DEPLOYMENT</small><strong>模型换了执行形态后还是同一个模型吗？</strong></span><span class="lesson-state" aria-hidden="true"></span></a></nav>
+      <div class="source-card">
+        <small>固定源码</small>
+        <strong>Megatron-Core v0.10</strong>
+        <code>7ee599a2</code>
+      </div>
+    </aside>
+    <main class="article-main">
+      <article class="tutorial-article">
+        <header class="article-hero">
+          <div class="article-kicker"><span>教程 03</span><b>PARALLELISM</b></div>
+          <h1>八张 GPU 并不等于八倍速度——为模型选择并行方式</h1>
+          <p>业务 batch 和 loss 不变，把同一次计算分别按样本、hidden、层、序列和参数状态切开； 最终能根据内存瓶颈与通信代价选择 topology，而不是照抄一组启动参数。</p>
+          <div class="article-meta">
+            <span>◷ 11.25 小时</span>
+            <span>⌁ super · 8× RTX 4090</span>
+            <span>实跑证据已验证</span>
+          </div>
+          <div class="tag-list"><span>TP / SP</span><span>PP / VPP</span><span>CP</span><span>FSDP2</span></div>
+        </header>
+        <div class="article-body"><h2 id="0-45">0. 模型“放不下”时，究竟是什么放不下（45 分钟）</h2>
+<p>设想教程 2 的模型要扩大一千倍。你有八张 GPU，但“切成八份”仍不是一个完整方案：可以让每张卡
+处理不同样本，也可以让它们共同计算一个矩阵、各自持有几层，或分别保留一段序列。这些做法
+移动的对象不同，通信发生的位置也不同。</p>
+<p>先诊断问题属于哪一种：参数放不下、activation 放不下，还是单卡已经放得下但吞吐不足？本教程
+不会假装用一个微型模型复现真实大模型的绝对性能；它把同一 batch、初始化和 loss 保持不变，
+让六种 topology 成为可比较的实验。每次运行前都要回答：<strong>这一种并行到底切了什么？</strong></p>
+<p>本教程在 <code>super</code> 的 8 张 RTX 4090 上执行。先画出这条约束：</p>
+<div class="highlight"><pre><span></span><code>world_size = TP × PP × CP × DP
+EP 在 DP 域内重排专家组；本教程 4 再启用。
+</code></pre></div>
+
+<p>运行 8-rank NCCL 预检：</p>
+<div class="highlight"><pre><span></span><code>./tutorials/environment/run_super.sh<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>torchrun<span class="w"> </span>--standalone<span class="w"> </span>--nproc-per-node<span class="o">=</span><span class="m">8</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>tutorials/environment/preflight.py<span class="w"> </span>--stack<span class="w"> </span>train<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--output<span class="w"> </span>tutorials/runs/preflight-super.json
+</code></pre></div>
+
+<p>源码航标：<code>parallel_state.py::RankGenerator</code> 和 <code>initialize_model_parallel</code>。在启动前，先为
+TP=2、PP=2、CP=1 预测每个 rank 的 TP/PP/DP 坐标；程序输出不是要背下来的答案，而是检验你
+是否理解了“同一个 rank 可以同时属于多个不同通信组”。</p>
+<h2 id="1-topology-60">1. 把 topology 变成一张可推理的坐标图（60 分钟）</h2>
+<p>加入不可变配置与整除检查：</p>
+<div class="code-context">
+<span class="code-path">tutorials/labs/common/mcore_lab/runtime.py</span>
+<span class="code-step">step · topology-contract</span>
+</div>
+
+<div class="highlight"><pre><span></span><code><span class="nd">@dataclass</span><span class="p">(</span><span class="n">frozen</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+<span class="k">class</span><span class="w"> </span><span class="nc">Topology</span><span class="p">:</span>
+    <span class="n">tensor</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="mi">1</span>
+    <span class="n">pipeline</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="mi">1</span>
+    <span class="n">context</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="mi">1</span>
+    <span class="n">expert</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="mi">1</span>
+    <span class="n">virtual_pipeline</span><span class="p">:</span> <span class="nb">int</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span>
+    <span class="n">expert_tensor</span><span class="p">:</span> <span class="nb">int</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span>
+
+
+<span class="n">model_parallel</span> <span class="o">=</span> <span class="n">topology</span><span class="o">.</span><span class="n">tensor</span> <span class="o">*</span> <span class="n">topology</span><span class="o">.</span><span class="n">pipeline</span> <span class="o">*</span> <span class="n">topology</span><span class="o">.</span><span class="n">context</span>
+<span class="k">if</span> <span class="n">world_size</span> <span class="o">%</span> <span class="n">model_parallel</span> <span class="o">!=</span> <span class="mi">0</span><span class="p">:</span>
+    <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
+        <span class="sa">f</span><span class="s2">&quot;world_size=</span><span class="si">{</span><span class="n">world_size</span><span class="si">}</span><span class="s2"> is not divisible by TP*PP*CP=</span><span class="si">{</span><span class="n">model_parallel</span><span class="si">}</span><span class="s2">&quot;</span>
+    <span class="p">)</span>
+</code></pre></div>
+
+<p>先不用运行就判断 TP=3、PP=2、CP=1 能否放入 world=8。乘积 6 不能整除 8，剩余 rank 无法形成
+对称的数据并行副本。让它在创建 collective 前失败，你看到的就会是数学约束，而不是某几个
+rank 永远等待的 NCCL 超时。</p>
+<p>EP 没直接乘在上述公式中并不表示专家“不占 GPU”；它在数据并行域内重新组织 rank。先保留这个
+看似反直觉的事实，第 4 课追踪 token 去向时会看到 EP 为什么与普通模型并行维度不同。</p>
+<h2 id="2-dp860">2. DP=8：先建立一组不切模型的对照（60 分钟）</h2>
+<p>运行固定两步、BF16、TE、MCore distributed optimizer 与 gradient overlap：</p>
+<div class="highlight"><pre><span></span><code>torchrun<span class="w"> </span>--standalone<span class="w"> </span>--nproc-per-node<span class="o">=</span><span class="m">8</span><span class="w"> </span>-m<span class="w"> </span>mcore_lab.train<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--data-prefix<span class="w"> </span>tutorials/data/wiki-zh-super/wikipedia_zh_text_document<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--tokenizer<span class="w"> </span>tutorials/data/wiki-zh-super/mcore_zh.model<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--steps<span class="w"> </span><span class="m">2</span><span class="w"> </span>--micro-batch-size<span class="w"> </span><span class="m">1</span><span class="w"> </span>--sequence-length<span class="w"> </span><span class="m">128</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--layers<span class="w"> </span><span class="m">4</span><span class="w"> </span>--hidden-size<span class="w"> </span><span class="m">128</span><span class="w"> </span>--attention-heads<span class="w"> </span><span class="m">4</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--bf16<span class="w"> </span>--transformer-engine<span class="w"> </span>--distributed-optimizer<span class="w"> </span>--overlap-grad-reduce
+</code></pre></div>
+
+<p>在 DP 中，每张卡看到不同 microbatch，却持有完整模型。先预测一次 optimizer step 前必须交换
+什么：参数无需每步重传，梯度需要聚合，distributed optimizer 的状态可以分片。源码航标是
+<code>distributed/param_and_grad_buffer.py</code> 和 <code>optimizer/distrib_optimizer.py</code>；沿 buffer 验证这个
+所有权判断。</p>
+<p>这次运行的价值是数值基线，不是展示“八卡更快”。微型模型的通信占比被刻意放大，吞吐可能
+令人失望；这不是实验失败，而是提醒我们并行有固定成本。记录首步 loss、显存和参数更新，之后
+每种 topology 都必须保持同一训练语义。</p>
+<h2 id="3-tp2-linear75">3. TP=2：两张卡怎样共同完成一个 Linear（75 分钟）</h2>
+<p>DP 复制模型；TP 则让两张卡共同完成同一个 layer。开启 <code>--tp 2 --sequence-parallel</code> 前，拿一
+个 <code>[sequence, batch, hidden]</code> 激活做预测：输入 token 是否已经一人一半？哪一个 linear 会切
+输出列，哪一个会切输入行？</p>
+<p>实际实现中输入 token 并不因 TP 自动切开，列/行并行 linear 切的是参数与 hidden 计算。
+sequence parallel 进一步切 LayerNorm、dropout 等区域的 sequence 激活。两个名字都带
+parallel，却作用在不同对象上；这正是只记命令行开关最容易混淆的地方。</p>
+<p>给每个 rank 打印以下内容并核对：</p>
+<div class="code-context">
+<span class="code-path">tutorials/labs/common/mcore_lab/runtime.py</span>
+<span class="code-step">step · rank-description</span>
+</div>
+
+<div class="highlight"><pre><span></span><code><span class="k">return</span> <span class="p">{</span>
+    <span class="s2">&quot;rank&quot;</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">distributed</span><span class="o">.</span><span class="n">get_rank</span><span class="p">(),</span>
+    <span class="s2">&quot;tp_rank&quot;</span><span class="p">:</span> <span class="n">parallel_state</span><span class="o">.</span><span class="n">get_tensor_model_parallel_rank</span><span class="p">(),</span>
+    <span class="s2">&quot;tp_size&quot;</span><span class="p">:</span> <span class="n">parallel_state</span><span class="o">.</span><span class="n">get_tensor_model_parallel_world_size</span><span class="p">(),</span>
+    <span class="s2">&quot;dp_rank&quot;</span><span class="p">:</span> <span class="n">parallel_state</span><span class="o">.</span><span class="n">get_data_parallel_rank</span><span class="p">(</span><span class="n">with_context_parallel</span><span class="o">=</span><span class="kc">False</span><span class="p">),</span>
+    <span class="s2">&quot;dp_size&quot;</span><span class="p">:</span> <span class="n">parallel_state</span><span class="o">.</span><span class="n">get_data_parallel_world_size</span><span class="p">(</span><span class="n">with_context_parallel</span><span class="o">=</span><span class="kc">False</span><span class="p">),</span>
+<span class="p">}</span>
+</code></pre></div>
+
+<p>在 CodeGraph 追踪 <code>ColumnParallelLinear → copy_to_tensor_model_parallel_region</code> 与
+<code>RowParallelLinear → reduce_from_tensor_model_parallel_region</code>。分别关闭 SP，比较显存峰值与首步
+loss。若与 DP 完全逐 bit 相等反而不必期待：BF16 的归约顺序改变会带来舍入差；本实验容许绝对
+差 <code>0.2</code>（约 3%），但仍要求参数发生非零更新。你要区分的是“数值路径改变”与“训练语义断裂”。</p>
+<h2 id="4-pp2-token-90">4. PP=2：一个 token 经过两台“接力站”（90 分钟）</h2>
+<p>PP 不等于“把一个完整模型复制到两个 rank”。想象一个 token 先经过 embedding 和前两层，激活
+再被交给后两层；只有末 stage 能看到 labels 对应的 loss。于是首 stage 有 embedding，末 stage
+有 output layer，中间通过 <code>set_input_tensor</code> 接收 activation。模型工厂必须在构造时知道自己
+是不是边界：</p>
+<div class="code-context">
+<span class="code-path">tutorials/labs/common/mcore_lab/train.py</span>
+<span class="code-step">step · pipeline-boundaries</span>
+</div>
+
+<div class="highlight"><pre><span></span><code><span class="n">chunk</span> <span class="o">=</span> <span class="n">GPTModel</span><span class="p">(</span>
+    <span class="n">config</span><span class="o">=</span><span class="n">config</span><span class="p">,</span>
+    <span class="n">transformer_layer_spec</span><span class="o">=</span><span class="n">layer_spec</span><span class="p">,</span>
+    <span class="n">vocab_size</span><span class="o">=</span><span class="n">vocab_size</span><span class="p">,</span>
+    <span class="n">max_sequence_length</span><span class="o">=</span><span class="n">args</span><span class="o">.</span><span class="n">sequence_length</span><span class="p">,</span>
+    <span class="n">pre_process</span><span class="o">=</span><span class="n">pre_process</span><span class="p">,</span>
+    <span class="n">post_process</span><span class="o">=</span><span class="n">post_process</span><span class="p">,</span>
+    <span class="n">position_embedding_type</span><span class="o">=</span><span class="s2">&quot;rope&quot;</span><span class="p">,</span>
+<span class="p">)</span>
+<span class="n">chunk</span><span class="o">.</span><span class="n">model_type</span> <span class="o">=</span> <span class="n">ModelType</span><span class="o">.</span><span class="n">encoder_or_decoder</span>
+</code></pre></div>
+
+<p>先画只有一个 microbatch 时两段流水线的时间线，你会看到一段计算时另一段等待。再把它拆成至少
+两个 microbatch，预测 warmup、steady 1F1B、cooldown 如何出现。然后运行 TP=2/PP=2/DP=2。
+源码航标：
+<code>pipeline_parallel/schedules.py</code> 与 <code>pipeline_parallel/p2p_communication.py</code>。按时间画出 warmup、
+steady 1F1B、cooldown，不要只画 rank 拓扑。</p>
+<p>这里有一个很适合学习的意外：<code>schedules.forward_step</code> 会就地把反向传播用的标量 loss 除以
+全局 microbatch 数。若日志只用 <code>loss.detach()</code>，它仍共享存储，于是 PP=2 的记录会错误减半、
+VPP=4 会变成四分之一，虽然梯度本身正确。这个现象说明“训练对了”和“观测训练的仪表对了”是
+两件事；<code>detach().clone()</code> 修复的是观测所有权，而不是数学公式。</p>
+<h2 id="5-virtual-pp275">5. Virtual PP=2：流水线气泡能否用交错来填（75 分钟）</h2>
+<p>交错流水线要求模型与 data iterator 都是列表。构造每个 chunk 前设置 virtual rank：</p>
+<div class="code-context">
+<span class="code-path">tutorials/labs/common/mcore_lab/train.py</span>
+<span class="code-step">step · virtual-pipeline-chunks</span>
+</div>
+
+<div class="highlight"><pre><span></span><code><span class="n">chunks</span> <span class="o">=</span> <span class="p">[]</span>
+<span class="k">for</span> <span class="n">virtual_rank</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="n">args</span><span class="o">.</span><span class="n">virtual_pp</span><span class="p">):</span>
+    <span class="n">parallel_state</span><span class="o">.</span><span class="n">set_virtual_pipeline_model_parallel_rank</span><span class="p">(</span><span class="n">virtual_rank</span><span class="p">)</span>
+    <span class="n">chunks</span><span class="o">.</span><span class="n">append</span><span class="p">(</span>
+        <span class="n">build_chunk</span><span class="p">(</span>
+            <span class="n">parallel_state</span><span class="o">.</span><span class="n">is_pipeline_first_stage</span><span class="p">(),</span>
+            <span class="n">parallel_state</span><span class="o">.</span><span class="n">is_pipeline_last_stage</span><span class="p">(),</span>
+            <span class="n">disable_bucketing</span><span class="o">=</span><span class="n">virtual_rank</span> <span class="o">&gt;</span> <span class="mi">0</span><span class="p">,</span>
+        <span class="p">)</span>
+    <span class="p">)</span>
+</code></pre></div>
+
+<p>为什么让一个物理 rank 持有两个不连续 chunk 可能减少等待？先在上一节时间线上把长 stage 切成
+两个短段，尝试用另一个 microbatch 填入空白，再看交错 schedule 的实际次序。用总计 4 层、
+PP=2、VPP=2、4 个 microbatch，逐 rank 打印层号。</p>
+<p>这个微型模型未必更快：chunk 切得更细也增加调度与通信。若实测没有加速，不要否定 VPP；应当
+说明气泡节省是否小于新增开销，以及真实模型的 layer 计算时间如何改变这个平衡。</p>
+<h2 id="6-cp2-causal-sequence-75">6. CP=2：为什么不能把 causal sequence 从中间劈开（75 分钟）</h2>
+<p>先比较 causal attention 的第 1 个和最后 1 个 query：后者能看见更多 key，因此若简单把序列前后
+各切一半，后半段 rank 的工作更重。MCore 让每个 CP rank 取一头一尾，以近似平衡可见上下文：</p>
+<div class="code-context">
+<span class="code-path">tutorials/labs/common/mcore_lab/train.py</span>
+<span class="code-step">step · context-parallel-slice</span>
+</div>
+
+<div class="highlight"><pre><span></span><code><span class="n">indices</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">tensor</span><span class="p">(</span>
+    <span class="p">[</span><span class="n">cp_rank</span><span class="p">,</span> <span class="mi">2</span> <span class="o">*</span> <span class="n">cp_size</span> <span class="o">-</span> <span class="n">cp_rank</span> <span class="o">-</span> <span class="mi">1</span><span class="p">],</span> <span class="n">device</span><span class="o">=</span><span class="n">value</span><span class="o">.</span><span class="n">device</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">long</span>
+<span class="p">)</span>
+<span class="n">selected</span> <span class="o">=</span> <span class="n">reshaped</span><span class="o">.</span><span class="n">index_select</span><span class="p">(</span><span class="n">sequence_dim</span><span class="p">,</span> <span class="n">indices</span><span class="p">)</span>
+</code></pre></div>
+
+<p>tokens/labels/positions/loss mask 在维 1 切，attention mask 在 query 维 2 切。运行 TP=2、CP=2、
+DP=2；序列长度必须被 <code>2*CP</code> 整除。源码航标是 TE attention 的 CP 通信与
+<code>parallel_state.get_context_parallel_group</code>。</p>
+<p>长度还必须能被 <code>2*CP</code> 切分。预测长度 130、CP=2 会留下多少 token，再让程序在进入 collective
+前报错。这个失败把“为什么不能切”留在本地形状语义中，而不是让它变成远端通信挂起。</p>
+<h2 id="7-fsdp2-mcore-ddp60">7. FSDP2 与 MCore DDP：参数在什么时候属于这张卡（60 分钟）</h2>
+<p>使用 <code>TorchFullyShardedDataParallel</code> 运行 DP=8，并与 MCore DDP+distributed optimizer 对比：</p>
+<ul>
+<li>MCore DDP 保留参数副本、分片 optimizer state，并管理显式 param/grad buffer。</li>
+<li>FSDP2 对被包装子模块 just-in-time all-gather 参数。</li>
+</ul>
+<p>比较时不要只问“哪个更省显存”，先问参数何时完整存在。MCore DDP 保留本地参数副本，并通过
+distributed optimizer 分片状态；FSDP2 在子模块即将计算时 all-gather 参数，之后重新分片。
+这种生命周期差异会决定 optimizer、TE 和 checkpoint 的兼容方式。</p>
+<p>阅读 <code>distributed/torch_fully_sharded_data_parallel.py</code> 中的 <code>DeviceMesh</code>、子模块包装列表和
+自定义 parameter 属性保存/恢复。v0.10 的 FSDP2 路径要求 untie input/output embeddings，
+也不能与 pipeline/expert parallel 或 MCore distributed optimizer 组合；solution 因此在
+<code>GPTModel</code> 构造时设置 <code>share_embeddings_and_output_weights=False</code>。FSDP2 把参数替换成
+DTensor；TE FusedAdam/Megatron mixed-precision optimizer 会创建 dense state 或回拷 dense
+main params，因此该分支使用 DTensor-aware 的 <code>torch.optim.AdamW(foreach=False)</code>，其他拓扑
+仍使用 Megatron optimizer。检查两种所有权模型都产生非零参数更新。</p>
+<h2 id="8-75">8. 用实验矩阵回答“省下的内存去了哪里”（75 分钟）</h2>
+<p>重计算以更多算力换 activation 内存，通信重叠试图把等待藏在计算之后。运行前分别写下方向性
+预测：显存应增还是减，吞吐一定会提升吗？然后对 DP 基线开启 full/uniform recompute，再关闭，
+并对 distributed optimizer 开关 overlap grad reduce。每个实验写入独立 JSON，使不符合预期的
+结果仍然可调查，而不是被最后一次运行覆盖。</p>
+<p>统一矩阵已编码在：</p>
+<div class="highlight"><pre><span></span><code>./tutorials/labs/tutorial-03/solution/run.sh
+</code></pre></div>
+
+<p><code>verify_topologies.py</code> 的核心数值断言：</p>
+<div class="code-context">
+<span class="code-path">tutorials/labs/common/mcore_lab/verify_topologies.py</span>
+<span class="code-step">step · topology-equivalence</span>
+</div>
+
+<div class="highlight"><pre><span></span><code><span class="n">reference</span> <span class="o">=</span> <span class="n">reports</span><span class="p">[</span><span class="s2">&quot;dp8_distopt&quot;</span><span class="p">][</span><span class="s2">&quot;metrics&quot;</span><span class="p">][</span><span class="s2">&quot;initial_loss_median&quot;</span><span class="p">]</span>
+<span class="n">differences</span> <span class="o">=</span> <span class="p">{</span>
+    <span class="n">name</span><span class="p">:</span> <span class="nb">abs</span><span class="p">(</span><span class="n">report</span><span class="p">[</span><span class="s2">&quot;metrics&quot;</span><span class="p">][</span><span class="s2">&quot;initial_loss_median&quot;</span><span class="p">]</span> <span class="o">-</span> <span class="n">reference</span><span class="p">)</span>
+    <span class="k">for</span> <span class="n">name</span><span class="p">,</span> <span class="n">report</span> <span class="ow">in</span> <span class="n">reports</span><span class="o">.</span><span class="n">items</span><span class="p">()</span>
+<span class="p">}</span>
+<span class="n">failures</span> <span class="o">=</span> <span class="p">{</span><span class="n">name</span><span class="p">:</span> <span class="n">value</span> <span class="k">for</span> <span class="n">name</span><span class="p">,</span> <span class="n">value</span> <span class="ow">in</span> <span class="n">differences</span><span class="o">.</span><span class="n">items</span><span class="p">()</span> <span class="k">if</span> <span class="n">value</span> <span class="o">&gt;</span> <span class="n">args</span><span class="o">.</span><span class="n">atol</span><span class="p">}</span>
+</code></pre></div>
+
+<h2 id="9-topology60">9. 最终验收：从瓶颈反推出 topology（60 分钟）</h2>
+<p>现有 evidence 包含六份真实 8-rank 记录：DP8+distopt、TP2+SP、TP2/PP2、VPP2、TP2/CP2、
+FSDP8。它们都至少完成一次 optimizer step，world size 为 8，首步 loss 与基线绝对差不超过
+<code>0.2</code>。这组事实让我们能把讨论建立在同一训练语义上。</p>
+<p>六份记录证明这些路径在同一八卡世界里都完成了真实 optimizer step；它们不是一张“推荐配置
+表”。最后给自己三个事故：模型参数单卡放不下、长上下文 activation 爆显存、模型很小但样本
+吞吐不足。为每个事故选择并行维度，并说出被切的对象、必须新增的通信和你准备观测的指标。</p>
+<p>若你还能解释某项实测为何没有更快，而不是只说“环境波动”，就已经从命令使用者变成了 topology
+设计者。教程 4 会加入专家并行；届时 token 会被动态送往不同参数，这会再次改变“谁拥有计算”
+的答案。</p></div>
+        <section class="completion-card">
+          <span class="completion-icon" aria-hidden="true">✓</span>
+          <div><small>完成本篇后</small><h2>从内存与通信瓶颈反推出 DP、TP、PP、CP、VPP 或 FSDP topology。</h2></div>
+          <button class="complete-button" type="button" data-lesson="3">标记为已完成</button>
+        </section>
+        <nav class="page-turns" aria-label="上一篇和下一篇"><a class="page-turn previous" href="02-single-gpu-trainer.html"><small>上一篇</small><strong>← forward、backward 与更新究竟由谁控制？</strong></a><a class="page-turn next" href="04-model-plugins.html"><small>下一篇</small><strong>怎样改模型而不复制整座 Transformer？ →</strong></a></nav>
+      </article>
+    </main>
+    <aside class="page-toc">
+      <strong>本篇目录</strong>
+      <nav><a class="toc-link level-2" href="#0-45">0. 模型“放不下”时，究竟是什么放不下（45 分钟）</a>
+<a class="toc-link level-2" href="#1-topology-60">1. 把 topology 变成一张可推理的坐标图（60 分钟）</a>
+<a class="toc-link level-2" href="#2-dp860">2. DP=8：先建立一组不切模型的对照（60 分钟）</a>
+<a class="toc-link level-2" href="#3-tp2-linear75">3. TP=2：两张卡怎样共同完成一个 Linear（75 分钟）</a>
+<a class="toc-link level-2" href="#4-pp2-token-90">4. PP=2：一个 token 经过两台“接力站”（90 分钟）</a>
+<a class="toc-link level-2" href="#5-virtual-pp275">5. Virtual PP=2：流水线气泡能否用交错来填（75 分钟）</a>
+<a class="toc-link level-2" href="#6-cp2-causal-sequence-75">6. CP=2：为什么不能把 causal sequence 从中间劈开（75 分钟）</a>
+<a class="toc-link level-2" href="#7-fsdp2-mcore-ddp60">7. FSDP2 与 MCore DDP：参数在什么时候属于这张卡（60 分钟）</a>
+<a class="toc-link level-2" href="#8-75">8. 用实验矩阵回答“省下的内存去了哪里”（75 分钟）</a>
+<a class="toc-link level-2" href="#9-topology60">9. 最终验收：从瓶颈反推出 topology（60 分钟）</a></nav>
+      <a class="back-to-top" href="#">↑ 回到顶部</a>
+    </aside>
+  </div>
+  <div class="sidebar-scrim" aria-hidden="true"></div>
+  
+    <dialog class="search-dialog">
+      <div class="search-box">
+        <label for="site-search"><span aria-hidden="true">⌕</span><span class="sr-only">搜索教程</span></label>
+        <input id="site-search" type="search" autocomplete="off" placeholder="搜索概念、模块或问题…">
+        <button class="search-close" type="button" aria-label="关闭搜索">ESC</button>
+      </div>
+      <div class="search-hint">可以搜索 Router、checkpoint、TP、KV cache…</div>
+      <div class="search-results" aria-live="polite"></div>
+    </dialog>
+    
+  <script src="assets/app.js" defer></script>
+</body>
+</html>

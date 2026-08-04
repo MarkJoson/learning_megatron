@@ -1,0 +1,490 @@
+[
+  {
+    "lesson": 1,
+    "eyebrow": "DATA PIPELINE",
+    "title": "教程 1：追踪一条中文维基文本，直到它成为训练样本",
+    "section": "一个训练样本凭什么可复现、可解释？",
+    "url": "01-data-product.html",
+    "text": "一个训练样本凭什么可复现、可解释？ 从 batch 追溯到原文，安全修改清洗、切分与 tokenizer。 0. 从一次“模型没有改，loss 却变了”的事故开始（30 分钟） 设想你昨天和同事都从同一个 commit 启动训练，也都写了 seed=1234 。你的首步 loss 是 8.9， 同事却是 9.3。你们反复检查模型参数，最后发现一台机器下载了更新后的语料，另一台 tokenizer 把 当成了未知词。随机种子没有撒谎；它只是从未承诺固定这些东西。 这就是第一课不先写模型的理由。我们要调查的问题不是“怎样把文本转成 .bin/.idx ”，而是： 一个训练样本究竟凭什么可以被复现和解释？ 接下来的每个文件都是这个问题的一部分证据。 我们会选中一篇真实文章，跟着它经历规范化、分词、磁盘索引和样本切片，直到它成为 tokens/labels/loss mask 。走完以后，你应当能回答三个没有捷径的问题：这个 token 来自哪篇 文章，哪个版本的 tokenizer 产生了它，以及为什么它在这个位置参与 loss。 先确认实验环境能承载这条调查链： 这条命令不是教程的第一个“任务”，而是排除一个无趣的解释：如果 CUDA、SentencePiece 或 FAISS 根本不可用，后面的异常就没有分析价值。只想理解代码时可用 8 篇内置 fixture；本教程 给出的观察数字来自固定 revision 的真实中文维基数据。 1. 先想象样本，再去源码中寻找它（45 分钟） 先选一篇短文章，写下你认为训练器最终至少需要保存的三类信息。正文 token 显然要保存；但若 只有一条连续的整数流，系统怎样知道文章在哪里结束？若从中间截出 128 个 token，标签又从哪里 来？先保留这两个疑问，不急着看答案。 源码航标从 megatron/core/datasets/indexed dataset.py::IndexedDatasetBuilder 开始，再跟到 gpt dataset.py::GPTDataset. getitem 和 blended megatron dataset builder.py::BlendedMegatronDatasetBuilder.build 。 此时再看三个角色会更容易理解： 1. megatron/core/datasets/indexed dataset.py ：磁盘上的 .idx 保存长度、偏移和文档边界， .bin 保存连续 token。 2. megatron/core/datasets/gpt dataset.py ：把文档映射为固定长度的 tokens、labels、mask 和 position IDs。 3. megatron/core/datasets/blended megatron dataset builder.py ：决定哪些 rank 构建并共享索引。 不要把它们记成三个文件名。把下面的数据流当作一个待证猜想：左边保存“内容身份”，中间保存 “可随机访问的 token”，右边制造“这一步训练所需的视图”。在 CodeGraph 中展开 IndexedDatasetBuilder 后，找出每次形态变化发生的位置： 现在可以回答第一个疑问了： document indices 是累积的序列边界，因此长度应为文档数加一； 它不是原始 Wikipedia ID。内容身份会留在 manifest，计算布局会进入 .idx 。刻意分开两者， 让我们既能改变磁盘布局，又不丢失文章来源。 2. 为什么“同一个 seed”仍可能得到不同语料（75 分钟） 先做一个预测：如果上游 Wikipedia 明天增加了一篇文章，而我们仍用同一个随机种子抽取 4096 篇，结果会不会改变？答案取决于抽样发生在什么集合、按什么顺序进行。仅固定 seed 并没有固定 候选集合，也没有固定数据版本。 因此本实验固定四件彼此不同的东西：数据集、配置、revision 和选择规则。 在工作副本的 mcore lab/data.py 中加入规范化和稳定排序。下面是本步骤的完整逻辑： 这里的 stable score 不是为了“更随机”，而是让文章的选择只依赖稳定 ID。不要调用没有 revision 的 load dataset 。先稳定读取 8192 篇符合长度限制的文章，再按 stable score 取 4096 篇；manifest 为每篇保存 id/url/split/text sha256 。这样即使后续 代码把 JSONL 重新排序，也能检测内容是否改变。 实跑得到 4096 篇文章，后续共编码出 14,412,326 个 token。不要只是核对这个数字；任选一个 manifest 条目，重新计算 text sha256 ，再修改一处空白并重算。你会看到“人眼看来还是同一篇 文章”和“训练输入逐字节相同”是两种不同的承诺。manifest 里的许可字段与 URL 则回答另一个 问题：为什么一份可训练的纯文本还不是一个可交付的数据产品？ 3. Tokenizer 不是预处理工具，而是模型输入契约（60 分钟） 一句中文进入模型后不会再保留“字”或“词”的边界，只剩整数。先写下你认为下面这句话会被切成 多少段： 张量并行不是数据并行 。答案不重要；重要的是等会儿比较实际切分时，你会注意到词表 学到了什么，而不是只看到一串 ID。 向 train tokenizer 加入以下完整训练参数： 然后实现 SentencePieceMegatronTokenizer 。这里最值得理解的并非 adapter 写法，而是特殊词元 的含义必须跨越数据和模型两个世界： pad 不应制造 loss， eod 标记文档边界， mask 必须真的 有词表项。本项目令 eod == eos ，这是显式设计选择，不是可以散落在代码里的魔法数字。 现在编码刚才那句话，比较预测的段数、实际 piece 和解码结果。再编码 ：如果它变成 ，训练仍可能运行，但掩码任务的语义已经丢了。这类“输出形状正确、含义错误”的问题， 正是 tokenizer 必须被当作契约的原因。 4. 一条整数流如何重新拥有“文章边界”（75 分钟） .bin 可以想成一本把所有文章页码撕掉后连在一起的书， .idx 则负责恢复目录。每篇文章作为 一个 document、一个 sequence，并在末尾追加 EOD： 在运行故障实验前，先画出 3 篇文章时预期的 document indices 。如果忘记 add document 而只 调用 add item ，但从不 end document ，token 仍会出现在 .bin ；丢失的是“哪些 sequence 属于同一文档”。reader 的断言不是繁琐限制，而是在阻止一份不可解释的数据悄悄进入训练。 5. 为什么 129 个 token 只能产生 128 个训练位置（60 分钟） 语言模型在位置 i 看见 token i ，预测 token i+1 。因此在看实现前先预测：长度为 128 的 tokens 和 labels ，底层至少要取多少个 token？答案是 129。这个简单的错一位关系，是许多 “loss 正常下降但训练目标错误”事故的源头。 先执行严格往返：JSONL 第一篇重新 tokenize 后必须与 IndexedDataset 0 逐 token 相等； 文档边界必须为 0, 1, ..., 4096 。 再创建真实配置： 执行： 打开一个 sample，不要先读断言。自己找到 tokens 与 labels 第一个不符合错一位关系的位置； 若没有，再检查 causal mask 中 True 的方向和 EOD 对应的 loss mask 。本配置 eod mask loss=False ，所以 EOD 参与 loss——这不是普遍真理，而是当前实验的选择。 若实际样本跨越了两篇文章，不要把它当作索引损坏。 GPTDataset 可以把多个文档拼成定长序列； 真正需要追问的是 EOD 是否仍在、position ID 是否重置，以及这些行为是否与配置一致。此时再跑 verify 与 verify-gpt ，断言就成为对你推理的检验，而不是替你思考的答案。 6. 当“一个样本”不再只来自一篇纯文本（45 分钟） - 复制索引为第二个前缀，用权重 0.7, 0.3 构建 blended dataset，统计前 1000 个样本来源。 - 用 IndexedDatasetBuilder multimodal=True 分别写入 mode 0/1，观察 .sequence modes 。 - 阅读 datasets/retro ，用 32 个短 chunk 建一个 FAISS 邻居 fixture，确认查询不会返回自身。 在动手前分别预测：0.7 权重是否意味着前 10 个样本必有 7 个来自第一个语料？mode 应附着于 document 还是 sequence？最近邻检索为什么必须排除查询 chunk 自身？实际结果会迫使你区分 长期比例与短窗口波动、内容与模态元数据、相似度最高与训练上有用。 这三项使用小 fixture，不需要下载图片或完整 RETRO 语料，但调用真实 MCore builder 和真实 FAISS 索引；教程 4 会把这些输入契约接到模型上。这里的目标不是一次掌握三个领域，而是看见 同一数据抽象如何继续容纳更复杂的样本。 7. 最终验收：你现在能从 batch 走回原文吗（45 分钟） 当你已经能预言每个中间产物的作用后，用完整脚本复现实验： 脚本会确认以下事实，它们是实验的可复现底座： - manifest 固定 4096 篇且所有内容 SHA256 可复算。 - tokenizer 特殊词元契约明确，中文编码/解码通过。 - .bin/.idx 文档数、token 数和首文档逐 token 往返一致。 - GPTDataset 的 tokens、labels、mask 和 position IDs 断言通过。 - tutorials/runs/tutorial-01/run-manifest.json 记录源码提交、命令、耗时和产物 hash。 但脚本通过还不是本课的终点。任选一个 batch 中的 EOD，沿 sample index、 .idx 、manifest 一直找到相邻的原始文章；然后假设首步 loss 突然变化，列出你会按什么顺序排除 revision、文本 hash、tokenizer hash、文档边界和 sample cache。若你能在不重跑训练的情况下提出可证伪的 判断，就已经不只是“会制作数据”，而是能独立修改清洗、切分或 tokenizer，并知道怎样证明 修改没有悄悄改变别的语义。"
+  },
+  {
+    "lesson": 1,
+    "eyebrow": "DATA PIPELINE",
+    "title": "教程 1：追踪一条中文维基文本，直到它成为训练样本",
+    "section": "0. 从一次“模型没有改，loss 却变了”的事故开始（30 分钟）",
+    "url": "01-data-product.html#0-loss-30",
+    "text": "0. 从一次“模型没有改，loss 却变了”的事故开始（30 分钟） 一个训练样本凭什么可复现、可解释？ IndexedDataset GPTDataset Tokenizer RETRO"
+  },
+  {
+    "lesson": 1,
+    "eyebrow": "DATA PIPELINE",
+    "title": "教程 1：追踪一条中文维基文本，直到它成为训练样本",
+    "section": "1. 先想象样本，再去源码中寻找它（45 分钟）",
+    "url": "01-data-product.html#1-45",
+    "text": "1. 先想象样本，再去源码中寻找它（45 分钟） 一个训练样本凭什么可复现、可解释？ IndexedDataset GPTDataset Tokenizer RETRO"
+  },
+  {
+    "lesson": 1,
+    "eyebrow": "DATA PIPELINE",
+    "title": "教程 1：追踪一条中文维基文本，直到它成为训练样本",
+    "section": "2. 为什么“同一个 seed”仍可能得到不同语料（75 分钟）",
+    "url": "01-data-product.html#2-seed75",
+    "text": "2. 为什么“同一个 seed”仍可能得到不同语料（75 分钟） 一个训练样本凭什么可复现、可解释？ IndexedDataset GPTDataset Tokenizer RETRO"
+  },
+  {
+    "lesson": 1,
+    "eyebrow": "DATA PIPELINE",
+    "title": "教程 1：追踪一条中文维基文本，直到它成为训练样本",
+    "section": "3. Tokenizer 不是预处理工具，而是模型输入契约（60 分钟）",
+    "url": "01-data-product.html#3-tokenizer-60",
+    "text": "3. Tokenizer 不是预处理工具，而是模型输入契约（60 分钟） 一个训练样本凭什么可复现、可解释？ IndexedDataset GPTDataset Tokenizer RETRO"
+  },
+  {
+    "lesson": 1,
+    "eyebrow": "DATA PIPELINE",
+    "title": "教程 1：追踪一条中文维基文本，直到它成为训练样本",
+    "section": "4. 一条整数流如何重新拥有“文章边界”（75 分钟）",
+    "url": "01-data-product.html#4-75",
+    "text": "4. 一条整数流如何重新拥有“文章边界”（75 分钟） 一个训练样本凭什么可复现、可解释？ IndexedDataset GPTDataset Tokenizer RETRO"
+  },
+  {
+    "lesson": 1,
+    "eyebrow": "DATA PIPELINE",
+    "title": "教程 1：追踪一条中文维基文本，直到它成为训练样本",
+    "section": "5. 为什么 129 个 token 只能产生 128 个训练位置（60 分钟）",
+    "url": "01-data-product.html#5-129-token-128-60",
+    "text": "5. 为什么 129 个 token 只能产生 128 个训练位置（60 分钟） 一个训练样本凭什么可复现、可解释？ IndexedDataset GPTDataset Tokenizer RETRO"
+  },
+  {
+    "lesson": 1,
+    "eyebrow": "DATA PIPELINE",
+    "title": "教程 1：追踪一条中文维基文本，直到它成为训练样本",
+    "section": "6. 当“一个样本”不再只来自一篇纯文本（45 分钟）",
+    "url": "01-data-product.html#6-45",
+    "text": "6. 当“一个样本”不再只来自一篇纯文本（45 分钟） 一个训练样本凭什么可复现、可解释？ IndexedDataset GPTDataset Tokenizer RETRO"
+  },
+  {
+    "lesson": 1,
+    "eyebrow": "DATA PIPELINE",
+    "title": "教程 1：追踪一条中文维基文本，直到它成为训练样本",
+    "section": "7. 最终验收：你现在能从 batch 走回原文吗（45 分钟）",
+    "url": "01-data-product.html#7-batch-45",
+    "text": "7. 最终验收：你现在能从 batch 走回原文吗（45 分钟） 一个训练样本凭什么可复现、可解释？ IndexedDataset GPTDataset Tokenizer RETRO"
+  },
+  {
+    "lesson": 2,
+    "eyebrow": "TRAINING LOOP",
+    "title": "教程 2：谁真正控制了一次训练——从 PyTorch 循环到 MCore schedule",
+    "section": "forward、backward 与更新究竟由谁控制？",
+    "url": "02-single-gpu-trainer.html",
+    "text": "forward、backward 与更新究竟由谁控制？ 根据责任边界替换模型、loss 或 microbatch 策略。 0. 从一段看似熟悉的训练循环开始怀疑（30 分钟） 你大概写过这样的循环： data → model → loss.backward → optimizer.step 。现在产品要求模型 跨两段流水线运行。 loss 只在最后一张卡上出现，第一张卡上的参数又该由谁反向？如果仍在业务 代码里调用 loss.backward ，这个循环甚至不知道另一段模型存在。 MCore 没有推翻那四步，而是重新分配了责任：业务代码说明怎样取 batch、怎样算 loss；schedule 决定 microbatch 怎样穿过模型和何时 backward；DDP 与 optimizer 决定梯度和状态的所有权。 本教程先在一张卡上把这些边界看清，因为单卡能排除通信噪声，却仍走与多卡相同的协议。 先写下你的初始判断： forward step 、schedule、optimizer 三者中，谁应该调用 backward？谁知道 一个 global batch 有几个 microbatch？完成第 5 节后回来修正答案。 以下预检只确认“实验桌”成立；即使一个 rank 也由 torchrun 建立分布式世界，教程 3 才能只 改变 topology 而不重写 loss 的业务含义。 1. 为什么一张 GPU 也需要一个分布式世界（60 分钟） 源码航标是 megatron/core/parallel state.py::initialize model parallel 。Torch 创建 NCCL 世界， MCore 再在其中创建 TP/PP/CP/EP/DP 子组。实现： 单卡时所有 group 的 size 都是 1，看起来像一场多余的仪式。但模型代码询问的是“我是不是 pipeline 首段”“我的 tensor-parallel rank 是多少”，而不是“机器有几张卡”。让答案来自 process group，业务代码才不需要随着机器规模改变。 写一个 describe 打印 global、TP、PP、CP、DP、EP 的 rank 和 world size。先预测直接用 python 启动时最早缺失的是什么，再做故障实验。程序拒绝运行并要求 torchrun ，说明我们把 错误挡在组通信发生之前；这比单卡侥幸成功、多卡才挂起更容易解释。 2. 配置不是参数清单，而是一组可证明的结构约束（75 分钟） 先在 CodeGraph 查询 GPTModel 和 get gpt layer local spec ，确认打开的是 megatron/core/models/gpt ，不是 megatron/legacy/model 。 加入模型工厂： 在实例化前先算一遍：hidden size 128、4 个 attention head 时，每个 head 是多少维？再把 hidden size 临时改成 130。 TransformerConfig. post init 的报错不是“配置格式不对”，而是在告诉 你 QKV 无法把 hidden 维均匀解释为 4 个 head。以后面对 TP 整除错误时，你要找的也是这种结构 含义，而不是一个能让程序启动的数字。 展开 ModuleSpec ，记录 attention、MLP、norm 最终解析成哪个类。这样第 4 课替换 layer 时， 你知道自己换的是构造配方中的哪一个角色，而不是在一棵陌生 module tree 中试错。 3. 把固定 batch 当作训练循环的显微镜（60 分钟） 若 loss 不下降，可能是优化器有问题，也可能只是每一步样本不同。为了把这两种解释分开，先 固定一个 batch。它不会告诉我们模型能否泛化，却会放大训练循环中最基本的因果关系：对同一组 token 反复更新，loss 应当显著下降。 每行从教程 1 的 IndexedDataset 读取，不足 sequence length + 1 就循环填充，然后错一位构造输入与标签： 在打印 8×8 mask 前，先在纸上画出第 3 个 token 应能看见哪些位置。这里 True 表示被 mask， 不是可见；这个约定与日常语言直觉相反。如果把它反转，第一步 loss 仍可能有限，因为张量形状 完全合法。真正的判断不是“程序跑了”，而是信息是否只从过去流向未来。 4. forward step 为什么返回一个尚未执行的 loss 函数（60 分钟） 阅读 pipeline parallel/schedules.py::forward step 的 docstring。用户函数必须返回 output tensor, loss func ，schedule 才能同时服务无流水线与流水线模式。 这个返回值初看很绕：为什么不直接返回标量 loss？因为无流水线时输出就在本 rank，流水线时 只有最后 stage 能把输出解释成 loss。把计算 loss 的 closure 交给 schedule，业务语义可以延迟 到正确的 stage 执行。 先预测带 labels 和不带 labels 时 GPT 的最后一维分别是什么，再在 debugger 中观察。前者是 逐 token loss，后者才是 vocabulary logits。如果猜错，不要只记住形状；回到 GPTModel.forward 看 labels 在哪里改变了输出含义。 5. 找到 backward 的真正所有者（60 分钟） 单卡会选择 forward backward no pipelining 。在运行前给下面五个动作排序： set input tensor 、 forward step 、 loss func 、 backward 、 finalize model grads func 。然后沿 schedule 对照实际顺序。 现在可以回答开头的问题：schedule 知道 microbatch 和 pipeline stage，所以它拥有 backward； 用户函数只拥有 batch 与 loss 的定义。若在 forward step 中再调一次 backward ，不是“更加 保险”，而是破坏了协议。把这次重复调用保留为短暂故障实验，比较梯度范数；异常结果正好说明 责任边界为何存在。 6. 一张卡上的 DDP buffer 在为谁准备（60 分钟） 用 MCore DDP 包裹模型。即使 DP size=1，它仍会建立连续 param/grad buffer，这正是教程 3 分布式 optimizer 的基础。 即使 DP size=1，DDP 仍把参数和梯度整理进连续 buffer。这不会立即带来性能收益，却建立了教程 3 所需的所有权模型：梯度在哪里累积、何时可以同步、optimizer 看到什么。 再创建 OptimizerParamScheduler ，设置短 warmup 和 cosine decay。 optimizer.step 返回 update successful/grad norm/zero count 。先思考一个容易被日志隐藏的情况：如果发生 overflow 而参数没有更新，loss 曲线是否仍可能看起来连续？因此本实验把 skipped step 当作需要解释的 事件，而不是默默写入下一行指标。 7. 让 loss 下降成为对机制的解释，而不是庆祝数字（75 分钟） 训练循环的核心顺序应为： 运行前写下三项预测：loss 应朝哪个方向变化、梯度范数可能怎样变化、把学习率放大 100 倍最先 破坏哪个量。再观察： - 首十步与末十步 loss 中位数。 - global grad norm 是否始终有限。 - tokens/s 与显存峰值。 - 把学习率改成 3e-1 后断言在哪一步捕获非有限值。 实际 200 步中，loss 从 7.6694 降到 0.149756，末首比约 0.0195，远低于 0.70 阈值。这个结果 支持“forward、backward 和 optimizer update 已经连通”，却完全不支持“模型学会了中文”。固定 batch 正因为太容易被记住，才适合做机制实验；把它当训练质量报告，会得出相反的误解。 若你的曲线不降，按因果链排查：先看参数是否真的变化，再看梯度是否非零，再看 schedule 是否 执行 backward，最后才调整学习率。不要先把阈值改宽；预测与观察的落差正是这节最有价值的 部分。 8. 最终验收：你能安全换掉哪一部分（60 分钟） 检查 tutorials/runs/tutorial-02/run-manifest.json ，它记录固定 commit、命令、loss 比值、吞吐和 GPU 信息。这些是可复算的事实；真正的最终验收是你能否预言一次修改会落在哪个责任边界。 完成三个小改造，每次先写预期再看结果： 1. 把 num microbatches 改成 2，并把 iterator 改为两个 microbatch；解释 loss 的缩放位置。 2. 使用 BF16 运行 20 步，比较参数 dtype、gradient reduction dtype 和 loss dtype。 3. 不看教程，按调用顺序指出 Transformer layer、schedule、DDP buffer、optimizer 的源码文件。 最后尝试口头回答：换成分类 loss 应改哪里？把一个 global batch 分成两个 microbatch，loss 缩放由谁知道？换到 PP=2 后为什么 forward step 不需要新增通信代码？若能从责任边界推出答案， 你已经获得独立修改训练器的能力。教程 3 将故意保持 batch 和 loss 不变，只移动 tensor、层、 序列与 optimizer state 的所有权。"
+  },
+  {
+    "lesson": 2,
+    "eyebrow": "TRAINING LOOP",
+    "title": "教程 2：谁真正控制了一次训练——从 PyTorch 循环到 MCore schedule",
+    "section": "0. 从一段看似熟悉的训练循环开始怀疑（30 分钟）",
+    "url": "02-single-gpu-trainer.html#0-30",
+    "text": "0. 从一段看似熟悉的训练循环开始怀疑（30 分钟） forward、backward 与更新究竟由谁控制？ GPTModel Schedule DDP Optimizer"
+  },
+  {
+    "lesson": 2,
+    "eyebrow": "TRAINING LOOP",
+    "title": "教程 2：谁真正控制了一次训练——从 PyTorch 循环到 MCore schedule",
+    "section": "1. 为什么一张 GPU 也需要一个分布式世界（60 分钟）",
+    "url": "02-single-gpu-trainer.html#1-gpu-60",
+    "text": "1. 为什么一张 GPU 也需要一个分布式世界（60 分钟） forward、backward 与更新究竟由谁控制？ GPTModel Schedule DDP Optimizer"
+  },
+  {
+    "lesson": 2,
+    "eyebrow": "TRAINING LOOP",
+    "title": "教程 2：谁真正控制了一次训练——从 PyTorch 循环到 MCore schedule",
+    "section": "2. 配置不是参数清单，而是一组可证明的结构约束（75 分钟）",
+    "url": "02-single-gpu-trainer.html#2-75",
+    "text": "2. 配置不是参数清单，而是一组可证明的结构约束（75 分钟） forward、backward 与更新究竟由谁控制？ GPTModel Schedule DDP Optimizer"
+  },
+  {
+    "lesson": 2,
+    "eyebrow": "TRAINING LOOP",
+    "title": "教程 2：谁真正控制了一次训练——从 PyTorch 循环到 MCore schedule",
+    "section": "3. 把固定 batch 当作训练循环的显微镜（60 分钟）",
+    "url": "02-single-gpu-trainer.html#3-batch-60",
+    "text": "3. 把固定 batch 当作训练循环的显微镜（60 分钟） forward、backward 与更新究竟由谁控制？ GPTModel Schedule DDP Optimizer"
+  },
+  {
+    "lesson": 2,
+    "eyebrow": "TRAINING LOOP",
+    "title": "教程 2：谁真正控制了一次训练——从 PyTorch 循环到 MCore schedule",
+    "section": "4. forward_step 为什么返回一个尚未执行的 loss 函数（60 分钟）",
+    "url": "02-single-gpu-trainer.html#4-forward_step-loss-60",
+    "text": "4. forward_step 为什么返回一个尚未执行的 loss 函数（60 分钟） forward、backward 与更新究竟由谁控制？ GPTModel Schedule DDP Optimizer"
+  },
+  {
+    "lesson": 2,
+    "eyebrow": "TRAINING LOOP",
+    "title": "教程 2：谁真正控制了一次训练——从 PyTorch 循环到 MCore schedule",
+    "section": "5. 找到 backward 的真正所有者（60 分钟）",
+    "url": "02-single-gpu-trainer.html#5-backward-60",
+    "text": "5. 找到 backward 的真正所有者（60 分钟） forward、backward 与更新究竟由谁控制？ GPTModel Schedule DDP Optimizer"
+  },
+  {
+    "lesson": 2,
+    "eyebrow": "TRAINING LOOP",
+    "title": "教程 2：谁真正控制了一次训练——从 PyTorch 循环到 MCore schedule",
+    "section": "6. 一张卡上的 DDP buffer 在为谁准备（60 分钟）",
+    "url": "02-single-gpu-trainer.html#6-ddp-buffer-60",
+    "text": "6. 一张卡上的 DDP buffer 在为谁准备（60 分钟） forward、backward 与更新究竟由谁控制？ GPTModel Schedule DDP Optimizer"
+  },
+  {
+    "lesson": 2,
+    "eyebrow": "TRAINING LOOP",
+    "title": "教程 2：谁真正控制了一次训练——从 PyTorch 循环到 MCore schedule",
+    "section": "7. 让 loss 下降成为对机制的解释，而不是庆祝数字（75 分钟）",
+    "url": "02-single-gpu-trainer.html#7-loss-75",
+    "text": "7. 让 loss 下降成为对机制的解释，而不是庆祝数字（75 分钟） forward、backward 与更新究竟由谁控制？ GPTModel Schedule DDP Optimizer"
+  },
+  {
+    "lesson": 2,
+    "eyebrow": "TRAINING LOOP",
+    "title": "教程 2：谁真正控制了一次训练——从 PyTorch 循环到 MCore schedule",
+    "section": "8. 最终验收：你能安全换掉哪一部分（60 分钟）",
+    "url": "02-single-gpu-trainer.html#8-60",
+    "text": "8. 最终验收：你能安全换掉哪一部分（60 分钟） forward、backward 与更新究竟由谁控制？ GPTModel Schedule DDP Optimizer"
+  },
+  {
+    "lesson": 3,
+    "eyebrow": "PARALLELISM",
+    "title": "教程 3：八张 GPU 并不等于八倍速度——为模型选择并行方式",
+    "section": "八张 GPU 应该切开什么？",
+    "url": "03-eight-gpu-parallelism.html",
+    "text": "八张 GPU 应该切开什么？ 从内存与通信瓶颈反推出 DP、TP、PP、CP、VPP 或 FSDP topology。 0. 模型“放不下”时，究竟是什么放不下（45 分钟） 设想教程 2 的模型要扩大一千倍。你有八张 GPU，但“切成八份”仍不是一个完整方案：可以让每张卡 处理不同样本，也可以让它们共同计算一个矩阵、各自持有几层，或分别保留一段序列。这些做法 移动的对象不同，通信发生的位置也不同。 先诊断问题属于哪一种：参数放不下、activation 放不下，还是单卡已经放得下但吞吐不足？本教程 不会假装用一个微型模型复现真实大模型的绝对性能；它把同一 batch、初始化和 loss 保持不变， 让六种 topology 成为可比较的实验。每次运行前都要回答： 这一种并行到底切了什么？ 本教程在 super 的 8 张 RTX 4090 上执行。先画出这条约束： 运行 8-rank NCCL 预检： 源码航标： parallel state.py::RankGenerator 和 initialize model parallel 。在启动前，先为 TP=2、PP=2、CP=1 预测每个 rank 的 TP/PP/DP 坐标；程序输出不是要背下来的答案，而是检验你 是否理解了“同一个 rank 可以同时属于多个不同通信组”。 1. 把 topology 变成一张可推理的坐标图（60 分钟） 加入不可变配置与整除检查： 先不用运行就判断 TP=3、PP=2、CP=1 能否放入 world=8。乘积 6 不能整除 8，剩余 rank 无法形成 对称的数据并行副本。让它在创建 collective 前失败，你看到的就会是数学约束，而不是某几个 rank 永远等待的 NCCL 超时。 EP 没直接乘在上述公式中并不表示专家“不占 GPU”；它在数据并行域内重新组织 rank。先保留这个 看似反直觉的事实，第 4 课追踪 token 去向时会看到 EP 为什么与普通模型并行维度不同。 2. DP=8：先建立一组不切模型的对照（60 分钟） 运行固定两步、BF16、TE、MCore distributed optimizer 与 gradient overlap： 在 DP 中，每张卡看到不同 microbatch，却持有完整模型。先预测一次 optimizer step 前必须交换 什么：参数无需每步重传，梯度需要聚合，distributed optimizer 的状态可以分片。源码航标是 distributed/param and grad buffer.py 和 optimizer/distrib optimizer.py ；沿 buffer 验证这个 所有权判断。 这次运行的价值是数值基线，不是展示“八卡更快”。微型模型的通信占比被刻意放大，吞吐可能 令人失望；这不是实验失败，而是提醒我们并行有固定成本。记录首步 loss、显存和参数更新，之后 每种 topology 都必须保持同一训练语义。 3. TP=2：两张卡怎样共同完成一个 Linear（75 分钟） DP 复制模型；TP 则让两张卡共同完成同一个 layer。开启 --tp 2 --sequence-parallel 前，拿一 个 sequence, batch, hidden 激活做预测：输入 token 是否已经一人一半？哪一个 linear 会切 输出列，哪一个会切输入行？ 实际实现中输入 token 并不因 TP 自动切开，列/行并行 linear 切的是参数与 hidden 计算。 sequence parallel 进一步切 LayerNorm、dropout 等区域的 sequence 激活。两个名字都带 parallel，却作用在不同对象上；这正是只记命令行开关最容易混淆的地方。 给每个 rank 打印以下内容并核对： 在 CodeGraph 追踪 ColumnParallelLinear → copy to tensor model parallel region 与 RowParallelLinear → reduce from tensor model parallel region 。分别关闭 SP，比较显存峰值与首步 loss。若与 DP 完全逐 bit 相等反而不必期待：BF16 的归约顺序改变会带来舍入差；本实验容许绝对 差 0.2 （约 3%），但仍要求参数发生非零更新。你要区分的是“数值路径改变”与“训练语义断裂”。 4. PP=2：一个 token 经过两台“接力站”（90 分钟） PP 不等于“把一个完整模型复制到两个 rank”。想象一个 token 先经过 embedding 和前两层，激活 再被交给后两层；只有末 stage 能看到 labels 对应的 loss。于是首 stage 有 embedding，末 stage 有 output layer，中间通过 set input tensor 接收 activation。模型工厂必须在构造时知道自己 是不是边界： 先画只有一个 microbatch 时两段流水线的时间线，你会看到一段计算时另一段等待。再把它拆成至少 两个 microbatch，预测 warmup、steady 1F1B、cooldown 如何出现。然后运行 TP=2/PP=2/DP=2。 源码航标： pipeline parallel/schedules.py 与 pipeline parallel/p2p communication.py 。按时间画出 warmup、 steady 1F1B、cooldown，不要只画 rank 拓扑。 这里有一个很适合学习的意外： schedules.forward step 会就地把反向传播用的标量 loss 除以 全局 microbatch 数。若日志只用 loss.detach ，它仍共享存储，于是 PP=2 的记录会错误减半、 VPP=4 会变成四分之一，虽然梯度本身正确。这个现象说明“训练对了”和“观测训练的仪表对了”是 两件事； detach .clone 修复的是观测所有权，而不是数学公式。 5. Virtual PP=2：流水线气泡能否用交错来填（75 分钟） 交错流水线要求模型与 data iterator 都是列表。构造每个 chunk 前设置 virtual rank： 为什么让一个物理 rank 持有两个不连续 chunk 可能减少等待？先在上一节时间线上把长 stage 切成 两个短段，尝试用另一个 microbatch 填入空白，再看交错 schedule 的实际次序。用总计 4 层、 PP=2、VPP=2、4 个 microbatch，逐 rank 打印层号。 这个微型模型未必更快：chunk 切得更细也增加调度与通信。若实测没有加速，不要否定 VPP；应当 说明气泡节省是否小于新增开销，以及真实模型的 layer 计算时间如何改变这个平衡。 6. CP=2：为什么不能把 causal sequence 从中间劈开（75 分钟） 先比较 causal attention 的第 1 个和最后 1 个 query：后者能看见更多 key，因此若简单把序列前后 各切一半，后半段 rank 的工作更重。MCore 让每个 CP rank 取一头一尾，以近似平衡可见上下文： tokens/labels/positions/loss mask 在维 1 切，attention mask 在 query 维 2 切。运行 TP=2、CP=2、 DP=2；序列长度必须被 2 CP 整除。源码航标是 TE attention 的 CP 通信与 parallel state.get context parallel group 。 长度还必须能被 2 CP 切分。预测长度 130、CP=2 会留下多少 token，再让程序在进入 collective 前报错。这个失败把“为什么不能切”留在本地形状语义中，而不是让它变成远端通信挂起。 7. FSDP2 与 MCore DDP：参数在什么时候属于这张卡（60 分钟） 使用 TorchFullyShardedDataParallel 运行 DP=8，并与 MCore DDP+distributed optimizer 对比： - MCore DDP 保留参数副本、分片 optimizer state，并管理显式 param/grad buffer。 - FSDP2 对被包装子模块 just-in-time all-gather 参数。 比较时不要只问“哪个更省显存”，先问参数何时完整存在。MCore DDP 保留本地参数副本，并通过 distributed optimizer 分片状态；FSDP2 在子模块即将计算时 all-gather 参数，之后重新分片。 这种生命周期差异会决定 optimizer、TE 和 checkpoint 的兼容方式。 阅读 distributed/torch fully sharded data parallel.py 中的 DeviceMesh 、子模块包装列表和 自定义 parameter 属性保存/恢复。v0.10 的 FSDP2 路径要求 untie input/output embeddings， 也不能与 pipeline/expert parallel 或 MCore distributed optimizer 组合；solution 因此在 GPTModel 构造时设置 share embeddings and output weights=False 。FSDP2 把参数替换成 DTensor；TE FusedAdam/Megatron mixed-precision optimizer 会创建 dense state 或回拷 dense main params，因此该分支使用 DTensor-aware 的 torch.optim.AdamW foreach=False ，其他拓扑 仍使用 Megatron optimizer。检查两种所有权模型都产生非零参数更新。 8. 用实验矩阵回答“省下的内存去了哪里”（75 分钟） 重计算以更多算力换 activation 内存，通信重叠试图把等待藏在计算之后。运行前分别写下方向性 预测：显存应增还是减，吞吐一定会提升吗？然后对 DP 基线开启 full/uniform recompute，再关闭， 并对 distributed optimizer 开关 overlap grad reduce。每个实验写入独立 JSON，使不符合预期的 结果仍然可调查，而不是被最后一次运行覆盖。 统一矩阵已编码在： verify topologies.py 的核心数值断言： 9. 最终验收：从瓶颈反推出 topology（60 分钟） 现有 evidence 包含六份真实 8-rank 记录：DP8+distopt、TP2+SP、TP2/PP2、VPP2、TP2/CP2、 FSDP8。它们都至少完成一次 optimizer step，world size 为 8，首步 loss 与基线绝对差不超过 0.2 。这组事实让我们能把讨论建立在同一训练语义上。 六份记录证明这些路径在同一八卡世界里都完成了真实 optimizer step；它们不是一张“推荐配置 表”。最后给自己三个事故：模型参数单卡放不下、长上下文 activation 爆显存、模型很小但样本 吞吐不足。为每个事故选择并行维度，并说出被切的对象、必须新增的通信和你准备观测的指标。 若你还能解释某项实测为何没有更快，而不是只说“环境波动”，就已经从命令使用者变成了 topology 设计者。教程 4 会加入专家并行；届时 token 会被动态送往不同参数，这会再次改变“谁拥有计算” 的答案。"
+  },
+  {
+    "lesson": 3,
+    "eyebrow": "PARALLELISM",
+    "title": "教程 3：八张 GPU 并不等于八倍速度——为模型选择并行方式",
+    "section": "0. 模型“放不下”时，究竟是什么放不下（45 分钟）",
+    "url": "03-eight-gpu-parallelism.html#0-45",
+    "text": "0. 模型“放不下”时，究竟是什么放不下（45 分钟） 八张 GPU 应该切开什么？ TP / SP PP / VPP CP FSDP2"
+  },
+  {
+    "lesson": 3,
+    "eyebrow": "PARALLELISM",
+    "title": "教程 3：八张 GPU 并不等于八倍速度——为模型选择并行方式",
+    "section": "1. 把 topology 变成一张可推理的坐标图（60 分钟）",
+    "url": "03-eight-gpu-parallelism.html#1-topology-60",
+    "text": "1. 把 topology 变成一张可推理的坐标图（60 分钟） 八张 GPU 应该切开什么？ TP / SP PP / VPP CP FSDP2"
+  },
+  {
+    "lesson": 3,
+    "eyebrow": "PARALLELISM",
+    "title": "教程 3：八张 GPU 并不等于八倍速度——为模型选择并行方式",
+    "section": "2. DP=8：先建立一组不切模型的对照（60 分钟）",
+    "url": "03-eight-gpu-parallelism.html#2-dp860",
+    "text": "2. DP=8：先建立一组不切模型的对照（60 分钟） 八张 GPU 应该切开什么？ TP / SP PP / VPP CP FSDP2"
+  },
+  {
+    "lesson": 3,
+    "eyebrow": "PARALLELISM",
+    "title": "教程 3：八张 GPU 并不等于八倍速度——为模型选择并行方式",
+    "section": "3. TP=2：两张卡怎样共同完成一个 Linear（75 分钟）",
+    "url": "03-eight-gpu-parallelism.html#3-tp2-linear75",
+    "text": "3. TP=2：两张卡怎样共同完成一个 Linear（75 分钟） 八张 GPU 应该切开什么？ TP / SP PP / VPP CP FSDP2"
+  },
+  {
+    "lesson": 3,
+    "eyebrow": "PARALLELISM",
+    "title": "教程 3：八张 GPU 并不等于八倍速度——为模型选择并行方式",
+    "section": "4. PP=2：一个 token 经过两台“接力站”（90 分钟）",
+    "url": "03-eight-gpu-parallelism.html#4-pp2-token-90",
+    "text": "4. PP=2：一个 token 经过两台“接力站”（90 分钟） 八张 GPU 应该切开什么？ TP / SP PP / VPP CP FSDP2"
+  },
+  {
+    "lesson": 3,
+    "eyebrow": "PARALLELISM",
+    "title": "教程 3：八张 GPU 并不等于八倍速度——为模型选择并行方式",
+    "section": "5. Virtual PP=2：流水线气泡能否用交错来填（75 分钟）",
+    "url": "03-eight-gpu-parallelism.html#5-virtual-pp275",
+    "text": "5. Virtual PP=2：流水线气泡能否用交错来填（75 分钟） 八张 GPU 应该切开什么？ TP / SP PP / VPP CP FSDP2"
+  },
+  {
+    "lesson": 3,
+    "eyebrow": "PARALLELISM",
+    "title": "教程 3：八张 GPU 并不等于八倍速度——为模型选择并行方式",
+    "section": "6. CP=2：为什么不能把 causal sequence 从中间劈开（75 分钟）",
+    "url": "03-eight-gpu-parallelism.html#6-cp2-causal-sequence-75",
+    "text": "6. CP=2：为什么不能把 causal sequence 从中间劈开（75 分钟） 八张 GPU 应该切开什么？ TP / SP PP / VPP CP FSDP2"
+  },
+  {
+    "lesson": 3,
+    "eyebrow": "PARALLELISM",
+    "title": "教程 3：八张 GPU 并不等于八倍速度——为模型选择并行方式",
+    "section": "7. FSDP2 与 MCore DDP：参数在什么时候属于这张卡（60 分钟）",
+    "url": "03-eight-gpu-parallelism.html#7-fsdp2-mcore-ddp60",
+    "text": "7. FSDP2 与 MCore DDP：参数在什么时候属于这张卡（60 分钟） 八张 GPU 应该切开什么？ TP / SP PP / VPP CP FSDP2"
+  },
+  {
+    "lesson": 3,
+    "eyebrow": "PARALLELISM",
+    "title": "教程 3：八张 GPU 并不等于八倍速度——为模型选择并行方式",
+    "section": "8. 用实验矩阵回答“省下的内存去了哪里”（75 分钟）",
+    "url": "03-eight-gpu-parallelism.html#8-75",
+    "text": "8. 用实验矩阵回答“省下的内存去了哪里”（75 分钟） 八张 GPU 应该切开什么？ TP / SP PP / VPP CP FSDP2"
+  },
+  {
+    "lesson": 3,
+    "eyebrow": "PARALLELISM",
+    "title": "教程 3：八张 GPU 并不等于八倍速度——为模型选择并行方式",
+    "section": "9. 最终验收：从瓶颈反推出 topology（60 分钟）",
+    "url": "03-eight-gpu-parallelism.html#9-topology60",
+    "text": "9. 最终验收：从瓶颈反推出 topology（60 分钟） 八张 GPU 应该切开什么？ TP / SP PP / VPP CP FSDP2"
+  },
+  {
+    "lesson": 4,
+    "eyebrow": "MODEL ARCHITECTURE",
+    "title": "教程 4：不复制整座 Transformer，怎样让模型长出新结构",
+    "section": "怎样改模型而不复制整座 Transformer？",
+    "url": "04-model-plugins.html",
+    "text": "怎样改模型而不复制整座 Transformer？ 用 ModuleSpec 设计插件，并解释 MoE、Mamba、视觉与检索模型。 0. 一个 adapter 为什么不值得复制整份 Transformer（30 分钟） 产品只要求“每隔两层插入一个 adapter”。复制整个 Transformer layer 看起来最快，但从那一刻 起，你就拥有了一份私有分叉：上游修复 attention、增加 TP 属性或改变 checkpoint key 时，你的 副本不会自动继承。小需求制造了长期维护问题。 我们要研究的是另一种边界：保留 layer 的运行协议，只替换构造配方中的一个角色。MCore 把这份 配方叫 ModuleSpec ，实例化后仍是普通 PyTorch module。教程不会先讲完所有 spec 类型；我们先 插入一个能留下痕迹的 layer，证明自定义代码确实位于 forward 路径，再逐步走向更大的结构变化。 源码航标： transformer/spec utils.py 、 transformer/transformer layer.py 、 models/gpt/gpt layer specs.py 。先在 CodeGraph 展开 local spec 与 TE spec 的 module/submodules。 1. 先给模型装一个“示踪剂”（75 分钟） 仅用 isinstance 看到自定义类并不能证明运行经过了它。我们给 layer 加一个非持久计数器，像在 数据流中放入示踪剂：forward 每经过一次就留下痕迹，但不污染 checkpoint。 只替换顶层 module，复用 local spec 的 params/submodules： 运行前预测两层模型中每个计数器的值，并问自己：若梯度为零，计数为 1 又证明了什么？实测要求 每层恰好调用一次、loss 有限且存在非零梯度。三项合起来才说明自定义 layer 不仅被构造，而且 参与了可学习的计算。之后的 MoE 与 Mamba 实验会沿用同一种证据思路。 2. 当实验要变成上游贡献时（60 分钟） 在该 worktree 为自定义层添加一个上游风格单元测试，运行对应 pytest；然后查看 diff，练习写 commit message。完成后： 这里练习的不是 Git 命令，而是把“本地现象”转成“仓库能长期维护的行为”：测试应说明为什么 计数器不进入 state dict、什么输入能穿过 layer、失败时读者能看到什么。最后固定 checkout 应 保持无修改，让后续实验仍然对应同一个 v0.10 参照系。 3. 沿 residual stream 观察一层发生了什么（90 分钟） 一个 token 进入 layer 后，为何 attention 和 MLP 都没有直接替换 residual stream？先画出你以为 的路径，再逐项跟踪 TransformerLayer.forward ：input norm → self attention → bias/dropout/add → pre-MLP norm → MLP → residual。对 local 和 TE spec 打印实际类名，确认同一抽象如何落到不同 kernel。 运行 packed sequence 和 MLA 的真实测试： packed sequence 把多个不同长度样本挤进连续 token，却必须用 cu seqlens 恢复边界。先预测 末端不等于 token 总数时某个 token 会被误认为属于谁，再制造错误。你会看到：省掉 padding 计算的代价，是边界元数据从“优化提示”变成了语义的一部分。 4. 当模型结构相同，计算表示却改变了（90 分钟） Ada GPU 必须走真实 FP8。配置与 spec 同时声明 recipe： 运行前不要预设 FP8 一定更快。这个模型很小，量化 bookkeeping 和 kernel 启动可能盖过收益。 我们先验证语义链：实际使用 TE module、recipe 确为 hybrid、forward/backward 成功且梯度非零； 再比较 BF16/FP8 的显存与耗时。若速度不符预期，先解释 shape 与固定开销，而不是把“用了 FP8” 直接等同于“获得加速”。 对 bias-activation fusion、masked softmax fusion、fused layer norm 各关闭一次；先判断它们 是否改变模型数学，还是只改变执行路径，再记录实际选择的 kernel。再用固定 shape 捕获 CUDA Graph，第二次 replay 与 eager logits 使用 1e-4 容差。 训练镜像中的 TE 1.8 make graphed callables 还没有 MCore v0.10 传入的 sample kwargs 参数； 教程兼容层把 tensor kwargs 展平为真实的 positional capture 输入，并在 runner 外恢复调用约定， 不是用 eager forward 冒充 graph。验收还要求 cuda graph runners == 2 ，证明两个 microbatch shape 都生成了实际 runner。 5. MoE：让容量增长，却不让每个 token 付出全部计算（120 分钟） 普通 Transformer 的每个 token 都经过同一个 FFN。扩大 FFN 能增加容量，却也让每个 token 的 计算一起增长。MoE 想解决的正是这个矛盾：准备许多不同的 FFN，但让每个 token 只使用少数 几个。这样参数容量可以大幅增加，单 token 计算不必同比增长。 选择由 Router 完成。先暂时忘掉 all-to-all，只追踪一个 token：Router 为 8 个专家产生分数， topk=2 后留下两个专家选择，dispatcher 再把 token 送到对应 expert。于是对包含 128 个有效 token 的 microbatch，我们预期看到 128 × 2 = 256 次路由分配。先把 256 写在实验记录里； 它不是验收脚本泄露的答案，而是由我们的模型推出来的可证伪预测。 现在给教程 3 的训练器加入具体配置： 在 super 运行 EP=4、ETP=2： 为什么是 EP=4、ETP=2？EP 把不同专家放到不同 rank，ETP 再让多个 rank 共同计算一个专家；这与 教程 3 静态切层不同，token 的目的地由输入动态决定。v0.10 的 grouped-GEMM experts 不支持 linear bias，因此命令显式传入 --disable-bias-linear ；若删掉它，应在 experts.py 的约束检查处失败。 源码航标依次是 transformer/moe/router.py 、 token dispatcher.py 、 experts.py 、 moe layer.py 。沿这四站追踪同一个 token，不要一开始钻进所有通信细节。实跑观察到 256 次 分配，与预测一致，并有 2,097,148 个非零 expert 梯度元素；这说明 token 不仅被计数，还真正 通过专家参与了 backward。 如果你的总数不是 256，先别把它归为程序错误。容量限制可能丢弃超额 token，padding 可能使 “输入位置”和“有效 token”不是同一个口径，shared expert 也不属于 top-k 路由计数。依次查看 有效 mask、每专家 capacity、drop/pad 统计和 dispatcher 前后的 shape。预测与观察之间的差距， 正好把 Router、dispatcher 与 Expert 的职责分开。 最后执行 dense-to-MoE upcycling 测试。先预测：一个 dense MLP 变成多个 expert 时，哪些权重 可以复制，Router 的选择参数又从何而来？再从 state dict 观察哪些权重复制、哪些重新初始化。 shared expert 与 routed expert 分别跑一次，不允许只构造对象。上游 upcycling 用例配置 EP=2，因此 solution 通过 torchrun --nproc-per-node=2 -m pytest 启动，不能直接调用缺少分布式环境的 pytest 。 6. Mamba/SSM：长序列一定要支付二次 attention 代价吗（75 分钟） attention 让任意两个位置直接交互，但其计算随序列长度呈二次增长。Mamba/SSM 提出另一种序列 核心；真正的工程问题是：换掉 attention 后，训练框架、并行接口和梯度路径还能否复用？我们 构建 3 层 hybrid Mamba：一层 Mamba、一层 attention、一层 MLP，让差异和共性同时可见。 先预测三层的实际类型顺序，再让模型输出 layer type 列表并完成 backward。只 import causal conv1d 与 mamba ssm 不能证明 kernel 可用；固定镜像中的 Mamba 2.0.3 需在构建时把已被 Triton 3 移除的 tl.math.log1p 改写为等价的 tl.log 1 + tl.exp ... ；否则 import 成功仍会在第一个真实 kernel compile 时失败。教程验收因此 同时要求 26 个有梯度 tensor、非零梯度元素统计和真实 backward。 实跑中 26 个 tensor 获得梯度，共 1,858,787 个非零梯度元素。把 sequence length 翻倍，再比较 attention 与 Mamba 的耗时变化；若小 shape 结果嘈杂，保留它并解释 kernel 固定开销。我们只用 它观察复杂度趋势，不从微型实验外推大模型的绝对性能。 7. 同一套 Core 怎样服务不同输入世界（90 分钟） 先用 model lab bert/t5 对真实小模型做 forward/backward，再运行： LLaVA 的 token-parallel 用例有固定 8-rank topology，必须在 super 精确运行 TestLLaVAModelTokenParallel::test process embedding token parallel 和 test llava model parallelism ；本机测试集合使用 -m 'not internal' ，避免把依赖 CI 内部 fixture 的测试误报成仓库功能失败。 不要把这节理解成模型名称巡礼。对每个模型写一张输入契约卡：token IDs、image tensor、encoder hidden state、retrieved neighbor 分别从哪里进入。比较 GPT 的 decoder-only、BERT encoder-only、T5 encoder-decoder、LLaVA vision-language projector 与 RETRO cross-attention。 在运行前为每个模型指出“新增的信息从哪里并入 residual stream”。实测至少让一个 tensor 通过 模型、产生有限输出并反向到参数；若只 import 成功，你仍不知道输入契约是否真的接通。 8. 最终验收：从需求反推出最小结构改动（75 分钟） 本机 solution/run local.sh 与 super 上的 solution/run super.sh 已经留下以下实跑事实： - 自定义 ModuleSpec layer 的调用和梯度断言通过。 - FP8 是真实 TE hybrid recipe，无静默 BF16 回退。 - packed sequence、MLA、fusion/CUDA Graph/recompute 路径均有实测。 - MoE 的 router/dispatcher/grouped GEMM/EP/ETP/upcycling 通过。 - Mamba、BERT、T5、Vision/LLaVA、RETRO 均完成真实计算。 这些运行记录证明各种路径真实计算过，却不自动证明你会设计新插件。回到开头的需求：每隔两层 插入 gated adapter。先沿 residual stream 选插入位置，再指出新增类、state-dict key、TP 属性、 checkpoint 兼容策略和单元测试。最后解释为什么没有修改 attention、schedule 和数据层。 若你能让旧 checkpoint 在 adapter 缺失时给出明确初始化策略，让 TP 下的参数属性正确传播，并 用示踪与梯度共同证明路径接通，你就掌握了独立扩展 MCore 的方法，而不是只会运行现成模型族。"
+  },
+  {
+    "lesson": 4,
+    "eyebrow": "MODEL ARCHITECTURE",
+    "title": "教程 4：不复制整座 Transformer，怎样让模型长出新结构",
+    "section": "0. 一个 adapter 为什么不值得复制整份 Transformer（30 分钟）",
+    "url": "04-model-plugins.html#0-adapter-transformer30",
+    "text": "0. 一个 adapter 为什么不值得复制整份 Transformer（30 分钟） 怎样改模型而不复制整座 Transformer？ ModuleSpec MoE Mamba FP8"
+  },
+  {
+    "lesson": 4,
+    "eyebrow": "MODEL ARCHITECTURE",
+    "title": "教程 4：不复制整座 Transformer，怎样让模型长出新结构",
+    "section": "1. 先给模型装一个“示踪剂”（75 分钟）",
+    "url": "04-model-plugins.html#1-75",
+    "text": "1. 先给模型装一个“示踪剂”（75 分钟） 怎样改模型而不复制整座 Transformer？ ModuleSpec MoE Mamba FP8"
+  },
+  {
+    "lesson": 4,
+    "eyebrow": "MODEL ARCHITECTURE",
+    "title": "教程 4：不复制整座 Transformer，怎样让模型长出新结构",
+    "section": "2. 当实验要变成上游贡献时（60 分钟）",
+    "url": "04-model-plugins.html#2-60",
+    "text": "2. 当实验要变成上游贡献时（60 分钟） 怎样改模型而不复制整座 Transformer？ ModuleSpec MoE Mamba FP8"
+  },
+  {
+    "lesson": 4,
+    "eyebrow": "MODEL ARCHITECTURE",
+    "title": "教程 4：不复制整座 Transformer，怎样让模型长出新结构",
+    "section": "3. 沿 residual stream 观察一层发生了什么（90 分钟）",
+    "url": "04-model-plugins.html#3-residual-stream-90",
+    "text": "3. 沿 residual stream 观察一层发生了什么（90 分钟） 怎样改模型而不复制整座 Transformer？ ModuleSpec MoE Mamba FP8"
+  },
+  {
+    "lesson": 4,
+    "eyebrow": "MODEL ARCHITECTURE",
+    "title": "教程 4：不复制整座 Transformer，怎样让模型长出新结构",
+    "section": "4. 当模型结构相同，计算表示却改变了（90 分钟）",
+    "url": "04-model-plugins.html#4-90",
+    "text": "4. 当模型结构相同，计算表示却改变了（90 分钟） 怎样改模型而不复制整座 Transformer？ ModuleSpec MoE Mamba FP8"
+  },
+  {
+    "lesson": 4,
+    "eyebrow": "MODEL ARCHITECTURE",
+    "title": "教程 4：不复制整座 Transformer，怎样让模型长出新结构",
+    "section": "5. MoE：让容量增长，却不让每个 token 付出全部计算（120 分钟）",
+    "url": "04-model-plugins.html#5-moe-token-120",
+    "text": "5. MoE：让容量增长，却不让每个 token 付出全部计算（120 分钟） 怎样改模型而不复制整座 Transformer？ ModuleSpec MoE Mamba FP8"
+  },
+  {
+    "lesson": 4,
+    "eyebrow": "MODEL ARCHITECTURE",
+    "title": "教程 4：不复制整座 Transformer，怎样让模型长出新结构",
+    "section": "6. Mamba/SSM：长序列一定要支付二次 attention 代价吗（75 分钟）",
+    "url": "04-model-plugins.html#6-mambassm-attention-75",
+    "text": "6. Mamba/SSM：长序列一定要支付二次 attention 代价吗（75 分钟） 怎样改模型而不复制整座 Transformer？ ModuleSpec MoE Mamba FP8"
+  },
+  {
+    "lesson": 4,
+    "eyebrow": "MODEL ARCHITECTURE",
+    "title": "教程 4：不复制整座 Transformer，怎样让模型长出新结构",
+    "section": "7. 同一套 Core 怎样服务不同输入世界（90 分钟）",
+    "url": "04-model-plugins.html#7-core-90",
+    "text": "7. 同一套 Core 怎样服务不同输入世界（90 分钟） 怎样改模型而不复制整座 Transformer？ ModuleSpec MoE Mamba FP8"
+  },
+  {
+    "lesson": 4,
+    "eyebrow": "MODEL ARCHITECTURE",
+    "title": "教程 4：不复制整座 Transformer，怎样让模型长出新结构",
+    "section": "8. 最终验收：从需求反推出最小结构改动（75 分钟）",
+    "url": "04-model-plugins.html#8-75",
+    "text": "8. 最终验收：从需求反推出最小结构改动（75 分钟） 怎样改模型而不复制整座 Transformer？ ModuleSpec MoE Mamba FP8"
+  },
+  {
+    "lesson": 5,
+    "eyebrow": "RESILIENCE",
+    "title": "教程 5：Checkpoint 是一次关于“未来还能继续训练”的承诺",
+    "section": "怎样证明故障后的第 18 步还是同一步？",
+    "url": "05-checkpoint-recovery.html",
+    "text": "怎样证明故障后的第 18 步还是同一步？ 设计跨 topology checkpoint、连续性验证与恢复决策树。 0. 凌晨三点，作业停在第 17 步（30 分钟） 设想 TP=2、PP=2、DP=2 的作业在第 17 步掉了一台机器。你看见 checkpoint 目录已经存在，于是 换成 TP=1、PP=1、DP=8 重启。模型能够 load，但下一步 loss 与故障前对不上。问题可能不在参数： 学习率走到了哪一步、下一个样本是谁、dropout 的随机状态，都决定“第 18 步”是否还是同一步。 因此 checkpoint 不是一堆 tensor 文件，而是一项承诺： 在一个可能不同的进程布局里，未来的 训练行为仍能从同一个逻辑位置继续。 TP/PP/EP 后没有任何 rank 拥有全部参数；distributed optimizer 后也没有 rank 拥有全部 optimizer state。我们必须描述本地碎片在全局 tensor 中的 位置，以及哪些 rank 只是同一内容的副本。 源码航标： dist checkpointing/mapping.py 、 serialization.py 、 strategies/torch.py 。阅读 ShardedTensor.from rank offsets 时先带着一个问题：两个 rank 各自持有形状相同的 tensor， 它们究竟是全局 tensor 的不同碎片，还是同一碎片的副本？sharding axis 与 replica axis 正是 这两种语义的区别。 1. 先用四个数字理解“全局 tensor”（60 分钟） 在 TP=2、PP=2、DP=2 上，每个 model-parallel rank 持有一个 1×1 tensor： 在看 load 结果前，先在纸上把四个局部值放回全局坐标。TP rank 控制第 0 轴，PP rank 控制第 1 轴，因此得到 0, 1 , 10, 11 ；DP rank 不产生新位置，只提供副本。 现在故意把 replica id 写成 global rank。每个文件仍可能成功落盘，局部 shape 也完全相同， 但 access-integrity 会发现同一全局位置没有被描述成正确副本。这个失败让“分片”和“复制”的 区别从术语变成可观察后果。 2. 参数恢复了，为什么第 18 步仍可能变掉（60 分钟） optimizer moment 作为另一个 ShardedTensor；小型训练状态作为所有 rank 一致的 common state： 先预测四种缺失各会造成什么：没有 optimizer moment，更新方向怎样变化；scheduler 回到 0， 学习率怎样变化；RNG 改变，dropout mask 是否相同； consumed samples 丢失，下一个 batch 还是 原来的第 18 步吗？这些状态有些只是小字典，却比最大的权重 shard 更能决定续训语义。 随后在真实 GPT 上调用 model.sharded state dict ，列出 embedding、attention、MLP 的 key 与 分片轴。教学 tensor 帮我们手算坐标，真实模型则检验这套语言能否表达复杂参数。 3. 看见文件出现，为什么仍不能宣布保存完成（60 分钟） 异步保存允许训练在后台写盘时继续，但也制造了一个危险窗口：部分 shard 已经出现，另一些仍在 内存或写入途中。先画出 GPU→CPU staging、后台写入、全 rank finalize 三个时间点，并标出断电 发生在每个区间会留下什么。 因此 latest-complete 只能在 finalizer 成功后更新。单个 rank 看见文件，证明的只是“某次写入 开始了”，不是“所有 rank 对同一个逻辑 checkpoint 达成完成共识”。 4. 换一种 topology，谁负责把碎片重新拼起来（75 分钟） 销毁 MCore 子组，但保留 torch distributed world，然后用 TP=1、PP=1、DP=8 重建 group。 加载请求描述的是目标布局： 保存侧描述“我拥有什么”，加载侧描述“我现在需要什么”。二者不必有相同局部 shape； distributed checkpointing 通过全局 key、shape 与 offset 在中间完成重排。运行前先预测从 TP2/PP2 到 TP1/PP1 后，每个 DP replica 应看到多大 tensor。答案是完整的 2×2，而不是某个旧 rank 的 1×1 文件。 验收要求八个 DP replica 得到完全相同的全局 tensor。若某一 rank 值不同，先检查 replica 描述， 不要靠广播 rank 0 的结果掩盖 mapping 错误。再运行真实 GPT checkpoint 测试，确认 embedding、 attention 和 MLP key 也能重分片。 5. 用“下一步是否相同”定义恢复成功（60 分钟） 为真实训练器增加 save → reload → next step 对照： - FP32 同 topology 的下一步 loss 绝对误差 ≤ 1e-6 。 - BF16 跨 topology 的下一步 loss 绝对误差 ≤ 1e-2 。 - optimizer step、scheduler step、RNG 与数据游标必须相同。 在运行前分别判断这些误差来自哪里。FP32 同 topology 应重现几乎完全相同的计算路径，所以要求 1e-6 ；BF16 跨 topology 改变了归约次序，容许 1e-2 数值差。容差不是随意放宽，而是对执行 路径变化的明确假设。 只比较“模型能 load”回答的是文件格式问题；比较下一步 loss、参数更新、scheduler、RNG 和 数据游标，才回答训练连续性问题。若模型逐元素相等而下一步不同，这个反例会帮助你定位被漏掉 的非参数状态。 6. 主动破坏一个 shard：目录存在不是完整性证明（60 分钟） 实验脚本复制刚写好的 checkpoint，仅在副本中删除最大 shard。所有 rank 对损坏副本执行严格 load，必须共同失败。Torch DCP 的 tensor shard 后缀是 .distcp ；元数据文件不属于这个候选集。 此外 CheckpointException 继承自 BaseException 而非 Exception ，必须显式捕获： 先猜测普通 except Exception 能否捕获损坏。Torch DCP 的 CheckpointException 继承自 BaseException ，实际不会进入这个常见分支；这不是冷知识题，而是一次恢复程序可能为何让部分 rank 退出、部分 rank 仍卡在 collective 的解释。 实现 latest-complete 指针只在 finalize 成功后更新；损坏的新目录不能影响上一个完整 checkpoint。 运行目录只由 rank 0 创建并把结果广播给其余 rank；MCore save 所需的空 checkpoint 子目录也要在 进入 collective 前创建。否则多个 rank 竞争目录，或 rank 0 提前抛错而其余 rank 留在 collective， 都会表现为难以诊断的挂起。8-rank 教学运行固定 TORCHINDUCTOR COMPILE THREADS=1 ，避免每个 rank 再派生一组编译 worker 抢占主机内存。 7. 同一步重跑正常了，为什么作业仍选择退出（45 分钟） 注入一个只在 initial run 出现的 NaN。你可能预期第二次正常后训练直接继续；先保留这个预测。 状态机保存 RNG/自定义状态并原地重跑同一 iteration，第二次结果正常，因此把异常判为 transient。 但 transient 往往暗示硬件或运行环境不稳定，v0.10 的安全选择不是继续冒险，而是请求保存最后 已知良好 checkpoint，以受控退出码 17 结束，让作业编排器隔离或重启节点。 实跑返回 checkpoint=True, should exit=True, exit code=17 。这个结果与“重跑已经成功”的直觉 形成落差，也揭示恢复机制的目的不是最大化单个进程的存活时间，而是保护长期训练状态。API 在 v0.10 标为 experimental，因此教程记录版本约束，不把它包装成稳定公共接口。 8. 最终验收：把凌晨三点的决定提前写进系统（60 分钟） 实跑证据确认：真实 8-rank async save；TP2/PP2/DP2 → TP1/PP1/DP8；模型/optimizer/common state 完整；损坏分片严格失败；真实 GPT checkpoint 测试通过；transient NaN 产生恰好一次原地重跑， 随后返回 checkpoint=True, should exit=True, exit code=17 。 最后不要抄一份命令清单，而是写一棵值班决策树：如何证明某目录已 finalize，manifest 与 shard 怎样共同验证，缺卡时怎样描述新 topology，哪一步 continuity check 能证伪错误恢复，以及出现 哪些不一致时必须回退到上一个完整点。若你能解释每个分支保护的训练语义，就能独立扩展真实 模型的保存状态，也能在事故中判断“能 load”是否真的等于“能继续”。"
+  },
+  {
+    "lesson": 5,
+    "eyebrow": "RESILIENCE",
+    "title": "教程 5：Checkpoint 是一次关于“未来还能继续训练”的承诺",
+    "section": "0. 凌晨三点，作业停在第 17 步（30 分钟）",
+    "url": "05-checkpoint-recovery.html#0-17-30",
+    "text": "0. 凌晨三点，作业停在第 17 步（30 分钟） 怎样证明故障后的第 18 步还是同一步？ Dist Checkpoint Async Save Reshard Rerun"
+  },
+  {
+    "lesson": 5,
+    "eyebrow": "RESILIENCE",
+    "title": "教程 5：Checkpoint 是一次关于“未来还能继续训练”的承诺",
+    "section": "1. 先用四个数字理解“全局 tensor”（60 分钟）",
+    "url": "05-checkpoint-recovery.html#1-tensor60",
+    "text": "1. 先用四个数字理解“全局 tensor”（60 分钟） 怎样证明故障后的第 18 步还是同一步？ Dist Checkpoint Async Save Reshard Rerun"
+  },
+  {
+    "lesson": 5,
+    "eyebrow": "RESILIENCE",
+    "title": "教程 5：Checkpoint 是一次关于“未来还能继续训练”的承诺",
+    "section": "2. 参数恢复了，为什么第 18 步仍可能变掉（60 分钟）",
+    "url": "05-checkpoint-recovery.html#2-18-60",
+    "text": "2. 参数恢复了，为什么第 18 步仍可能变掉（60 分钟） 怎样证明故障后的第 18 步还是同一步？ Dist Checkpoint Async Save Reshard Rerun"
+  },
+  {
+    "lesson": 5,
+    "eyebrow": "RESILIENCE",
+    "title": "教程 5：Checkpoint 是一次关于“未来还能继续训练”的承诺",
+    "section": "3. 看见文件出现，为什么仍不能宣布保存完成（60 分钟）",
+    "url": "05-checkpoint-recovery.html#3-60",
+    "text": "3. 看见文件出现，为什么仍不能宣布保存完成（60 分钟） 怎样证明故障后的第 18 步还是同一步？ Dist Checkpoint Async Save Reshard Rerun"
+  },
+  {
+    "lesson": 5,
+    "eyebrow": "RESILIENCE",
+    "title": "教程 5：Checkpoint 是一次关于“未来还能继续训练”的承诺",
+    "section": "4. 换一种 topology，谁负责把碎片重新拼起来（75 分钟）",
+    "url": "05-checkpoint-recovery.html#4-topology75",
+    "text": "4. 换一种 topology，谁负责把碎片重新拼起来（75 分钟） 怎样证明故障后的第 18 步还是同一步？ Dist Checkpoint Async Save Reshard Rerun"
+  },
+  {
+    "lesson": 5,
+    "eyebrow": "RESILIENCE",
+    "title": "教程 5：Checkpoint 是一次关于“未来还能继续训练”的承诺",
+    "section": "5. 用“下一步是否相同”定义恢复成功（60 分钟）",
+    "url": "05-checkpoint-recovery.html#5-60",
+    "text": "5. 用“下一步是否相同”定义恢复成功（60 分钟） 怎样证明故障后的第 18 步还是同一步？ Dist Checkpoint Async Save Reshard Rerun"
+  },
+  {
+    "lesson": 5,
+    "eyebrow": "RESILIENCE",
+    "title": "教程 5：Checkpoint 是一次关于“未来还能继续训练”的承诺",
+    "section": "6. 主动破坏一个 shard：目录存在不是完整性证明（60 分钟）",
+    "url": "05-checkpoint-recovery.html#6-shard60",
+    "text": "6. 主动破坏一个 shard：目录存在不是完整性证明（60 分钟） 怎样证明故障后的第 18 步还是同一步？ Dist Checkpoint Async Save Reshard Rerun"
+  },
+  {
+    "lesson": 5,
+    "eyebrow": "RESILIENCE",
+    "title": "教程 5：Checkpoint 是一次关于“未来还能继续训练”的承诺",
+    "section": "7. 同一步重跑正常了，为什么作业仍选择退出（45 分钟）",
+    "url": "05-checkpoint-recovery.html#7-45",
+    "text": "7. 同一步重跑正常了，为什么作业仍选择退出（45 分钟） 怎样证明故障后的第 18 步还是同一步？ Dist Checkpoint Async Save Reshard Rerun"
+  },
+  {
+    "lesson": 5,
+    "eyebrow": "RESILIENCE",
+    "title": "教程 5：Checkpoint 是一次关于“未来还能继续训练”的承诺",
+    "section": "8. 最终验收：把凌晨三点的决定提前写进系统（60 分钟）",
+    "url": "05-checkpoint-recovery.html#8-60",
+    "text": "8. 最终验收：把凌晨三点的决定提前写进系统（60 分钟） 怎样证明故障后的第 18 步还是同一步？ Dist Checkpoint Async Save Reshard Rerun"
+  },
+  {
+    "lesson": 6,
+    "eyebrow": "DEPLOYMENT",
+    "title": "教程 6：模型不断更换执行形态，还是“同一个模型”吗",
+    "section": "模型换了执行形态后还是同一个模型吗？",
+    "url": "06-inference-export.html",
+    "text": "模型换了执行形态后还是同一个模型吗？ 为 KV cache、动态 batching、FP8 和 TensorRT-LLM 建立等价性证据。 0. 训练正确，为什么部署后仍可能变成另一个模型（30 分钟） 部署会不断改变执行形态：KV cache 用历史状态代替重复计算，scheduler 把不同请求拼成 batch， FP8 改变数值表示，TensorRT-LLM 又重排权重并编译 kernel。每一步都可能保持 shape 和 HTTP 状态 正常，却让 token 结果悄悄漂移。 所以本教程的问题不是“怎样导出 engine”，而是： 跨越这些表示变化后，我们凭什么仍称它为 同一个模型？ 我们把这句话拆成四个强度逐步增加、可单独证伪的判断： 1. GPTInferenceWrapper 的整段前向与增量 KV cache 给出同一个最后 token logits； 2. MCoreEngine 对 16 个请求的动态批处理结果与逐个 greedy 请求完全相同； 3. ModelOpt 的真实 FP8 calibration 后 logits cosine ≥ 0.98，并产出 TensorRT-LLM checkpoint； 4. TRTLLMHelper 构建的 engine 被 ModelRunner 真正加载，首个生成 token 与 MCore 一致。 先写下你认为每一级证据能排除什么、不能排除什么。例如 HTTP 200 只能证明请求边界存活，不能 证明权重映射正确；首 token 相同能强力约束完整 prompt 前向，却不证明长序列累积误差为零。 源码航标： inference/model inference wrappers/gpt/gpt inference wrapper.py 、 inference/engines/mcore engine.py 、 inference/text generation controllers/ 、 inference/modelopt support/ 和 export/trtllm/trtllm helper.py 。从一次请求的视角画出 HTTP → MCoreEngine → controller → wrapper → GPTModel 。后面每一次异常，都可以沿这条链 判断是输入边界、调度状态、缓存索引还是模型执行出了问题。 1. 为什么故意使用随机权重（45 分钟） 如果用一个训练良好的模型，我们很容易用“回答看起来通顺”代替精确比较。这里故意固定随机 权重：它生成的文本没有产品价值，却是一台确定、敏感的测量仪；任何 cache 索引或权重转换错误 都能直接反映到 logits 与 token 上。 继续使用教程 1 生成的 SentencePiece 模型，但用一个很薄的 adapter 补上生成控制器所需接口。 推理模型仍是标准 GPTModel ，没有用伪模型或 Transformers 替代。 构建 2 层、hidden size 128 的小模型，把 batch×sequence 阈值设为 256。这个人为设置的分界会 让后续请求跨过动态批处理路径，但仍适合单张 4090 调试。先预测哪些 prompt 组合会越过它；这样 scheduler 的选择就成为可解释事件，而不是藏在 engine 内部的优化。 本实验验证的是执行语义、缓存与导出一致性，不是语言质量。若把“回答是否流畅”当正确性标准， 反而会掩盖首 token 已经漂移的转换错误。 2. KV cache：少算了历史，为什么结果不应改变（75 分钟） 完整前向在最后一个位置重新计算整个前缀；增量前向保存历史 key/value，只计算最后 token。两条 路径的计算量不同，但最后位置看到的上下文应完全相同。先把假设写成一句话：如果 cache 的 sequence offset、mask 与 K/V 内容都正确，最后 token logits 只应有浮点舍入差。 同一 prompt 先做完整前向，再做 prefix + final token 增量前向。两次都要调用 prep model for inference ，否则前一次实验残留的 cache 会污染对照组。 验收脚本会关闭 NGC 镜像默认强制开启的 TF32；否则完整序列 GEMM 与单 token GEMM 的不同 shape 可能产生约 1e-4 量级舍入差，掩盖本节真正要检查的 cache 索引与状态语义。 实跑最大绝对误差为 2.384e-7 ，比 1e-4 容差小得多。这个数字支持等价性假设，但还应验证 断言真的敏感：暂时注释第二次 prep model for inference ，残留 cache 会让比较失败。此时沿 context window 起止位置、attention mask shape 和 sequence offset 解释差异，再恢复实现。故障 实验使“prep 必须调用”从规则变成了对状态生命周期的理解。 3. 动态 batching：同一请求换了同伴，答案能不变吗（75 分钟） 动态 batching 的承诺很强：一个请求与谁同时运行、等待了几轮，都不应改变它的 greedy 结果。 构造 16 个不同中文 prompt，batch 上限为 4，因此引擎必须经历多轮调度。固定 top k=1 排除 采样随机性；先预测每个请求可能经历的 waiting → active → completed 路径，再比较批量与串行。 阅读 InferenceRequest 的状态转换，以及 MCoreEngine.run engine 如何把 active、waiting、completed 请求交给 scheduler。练习分别把 max batch size 改为 1、2、8，结果必须不变；性能可以变。 这里会遇到一个不像“模型错误”的偏差：v0.10 的 completed request pool 会累积历史， generate 返回的是整个池的 values view； 因此先用 list ... 冻结批量结果，并用独立的 max batch size=1 engine 做单请求对照；每次只取 最后一个新增项。HTTP request/response 边界同样只返回本次新增的最后 N 项。 如果结果数量不断增加而 token 内容仍对，不要去调浮点容差；那是请求生命周期与返回视图的 口径问题。这个意外帮助我们把模型语义和 scheduler 状态分开。修正口径后，16 个批量结果与串行 结果逐项相同。 4. HTTP 层保护的是哪一类正确性（60 分钟） HTTP 层无法修复错误 logits，但它能阻止无界输入把内部状态机拖入未定义区域。服务只暴露生成 参数，不暴露 Python 对象或模型路径；拒绝空 prompt、错误类型和大于 64 的生成长度。先分别 预测这些输入应属于 4xx 还是 5xx，再写边界： 先由自动验收调用 test client；再手动启动服务： 进程内 test client 让异常不会被“curl 返回 200”掩盖。随后另开终端发送合法和非法请求，记录 HTTP 状态、生成 token 数与耗时。实验服务绑定 127.0.0.1 ，没有认证、限流和多 worker 协调，不应直接暴露到公网。 5. FP8：允许数值近似，但近似到什么程度（90 分钟） FP8 用更少的位表示激活和权重，性能收益来自硬件 kernel，但表示范围与精度也会改变。它不是 简单的 .to torch.float8 ：校准需要观察真实输入范围，决定量化尺度。我们的假设不再是逐值 相等，而是全 logits 方向高度一致、top-1 大部分不变。 本教程使用 v0.10 的 ModelOpt layer spec 和 state-dict hook，把 TE GPT 权重装入可量化模型，然后运行四轮真实 calibration forward。 先预测输出层也量化会把误差直接放大到哪个决策，再将其保持非量化。实跑全 logits cosine 为 0.99948084 ，top-1 agreement 为 0.90625 。这两个数说明“整体方向很接近”不等于“每个位置的 argmax 都相同”，也解释了为什么需要同时记录连续指标与离散决策。 cosine 低于 0.98 时立即失败。随后调用 export tensorrt llm checkpoint ，确认输出目录不是空目录。不要把导出成功误称为 engine 已构建： 这里得到的是 TensorRT-LLM checkpoint，下一步才产生 plan/engine。 6. 权重名字相同，不代表布局相同（75 分钟） TensorRT-LLM 依赖与训练栈隔离，因此切换到固定的 export 容器。 core v0.10.0 发布于 2025-02-17，其 helper 使用模型专用 config 和新版 token builder API；基础镜像因此固定为同期、 搭载 TensorRT-LLM 0.17.0 的 nvcr.io/nvidia/tritonserver:25.01-trtllm-python-py3 （见 NVIDIA release compatibility matrix https://docs.nvidia.com/deeplearning/triton-inference-server/user-guide/docs/introduction/compatibility.html ）。先让 helper 根据 MCore 模型配置生成一组权重与一份 pretrained config；TP=1 时数量必须都为 1。 MCore 和 TensorRT-LLM 都有 QKV、MLP 与 embedding，但 fused 维度的顺序和分片布局未必相同。 转换代码真正承担的是语义映射，而不是复制文件。先为一个 QKV tensor 手算 reshape/transpose 后的 shape，再对照 TRTLLMHelper 中 QKV、gated MLP、embedding/output layer 的映射。若只 根据“没有抛异常”判断，元素数相同但顺序错误的权重也能顺利生成 engine。 7. Engine 能加载之后，还要证明它算的是谁（90 分钟） 构建时显式给出 shape 上界与插件选择；engine 输出目录必须是新目录，以免旧 plan 混入本次 验收。 随后用 tensorrt llm.runtime.ModelRunner.from dir 加载该目录并真实生成 4 个 token。0.17 的 Python runtime 用装饰器把参数包装为 kwargs ，不能依靠 inspect.signature 判断长度参数； 参考实现显式传入 max new tokens=4 ，并根据返回的 sequence lengths 去掉预分配 padding。 首 token 是同一 prompt 完整前向后的 argmax，不受后续自回归误差累积影响，因此是权重映射与 runtime 语义的最小强断言。实跑时 MCore 与 TRT-LLM 的首 token 都是 245 ，engine 随后生成 245, 13, 435, 394 ；目录包含 2 个真实文件，共 698,880 bytes。文件大小证明 engine 不是空壳， 首 token 等价证明它至少在这个 prompt 上保持了关键语义，二者缺一不可。 若首 token 不同，先从 tokenizer IDs、权重 transpose、dtype 和 plugin 配置逐层缩小范围，不要 用“随机模型本来就乱”解释。随机权重的 argmax 同样是确定事实。最后分别预热 5 次、计时 20 次， 记录 P50；性能用于认识当前系统，不设跨机器硬阈值。 8. 为什么环境版本也是模型语义的一部分（60 分钟） 训练侧推理、动态 batching、HTTP 和 FP8 在 train image 中运行： engine 构建与运行在 export image 中运行： 这里固定 TensorRT-LLM 0.17 不是为了让读者背版本号，而是因为 helper API、builder 参数和 plugin 语义会随版本变化。环境版本进入 evidence，才能区分“模型转换错了”和“运行时协议已经变化”。 若本机显存压力过大，可以把相同命令交给 run super.sh ；不能把 export 步骤缩成“仅检查 checkpoint 文件”。最终验收会复算： - KV cache 最后 token 最大绝对误差 ≤ 1e-4 ； - 16 个动态批处理请求全部 COMPLETED ，且 greedy 文本逐项等于串行结果； - HTTP 合法请求返回 4 个结果，非法请求返回 400； - FP8 logits cosine ≥ 0.98，ModelOpt checkpoint 包含真实权重文件； - engine 目录存在真实 plan/config 文件，并被 ModelRunner 加载； - MCore 与 TensorRT-LLM 的首个生成 token 完全相等； - 三份脱敏 evidence 分别记录 inference、ModelOpt 和 TensorRT-LLM 的命令、版本、GPU 与指标。 9. 复盘：你现在能独立判断哪一层出了问题（30 分钟） 回看整条链：KV cache 比较执行状态，动态 batching 比较调度不变量，HTTP 验证输入边界，FP8 测量数值近似，首 token 检验权重映射与 runtime。现在设想“HTTP 200，但第 5 个请求比串行多一 条结果”和“批量一致，但 TRT 首 token 改变”两个事故，说明你会从哪一层开始调查以及为什么。 真正生产化还需 checkpoint 加载、请求取消、streaming、并发 worker 协调、长度预算、鉴权、监控 和滚动发布。把它们分别放进 controller、scheduler、wrapper、runtime 或 HTTP 层，并为每项设计 一个可证伪的不变量。若你能这样扩展，而不是把逻辑堆进 route handler，就已经具备把新模型安全 带过部署边界的能力。"
+  },
+  {
+    "lesson": 6,
+    "eyebrow": "DEPLOYMENT",
+    "title": "教程 6：模型不断更换执行形态，还是“同一个模型”吗",
+    "section": "0. 训练正确，为什么部署后仍可能变成另一个模型（30 分钟）",
+    "url": "06-inference-export.html#0-30",
+    "text": "0. 训练正确，为什么部署后仍可能变成另一个模型（30 分钟） 模型换了执行形态后还是同一个模型吗？ KV Cache MCoreEngine ModelOpt TensorRT-LLM"
+  },
+  {
+    "lesson": 6,
+    "eyebrow": "DEPLOYMENT",
+    "title": "教程 6：模型不断更换执行形态，还是“同一个模型”吗",
+    "section": "1. 为什么故意使用随机权重（45 分钟）",
+    "url": "06-inference-export.html#1-45",
+    "text": "1. 为什么故意使用随机权重（45 分钟） 模型换了执行形态后还是同一个模型吗？ KV Cache MCoreEngine ModelOpt TensorRT-LLM"
+  },
+  {
+    "lesson": 6,
+    "eyebrow": "DEPLOYMENT",
+    "title": "教程 6：模型不断更换执行形态，还是“同一个模型”吗",
+    "section": "2. KV cache：少算了历史，为什么结果不应改变（75 分钟）",
+    "url": "06-inference-export.html#2-kv-cache75",
+    "text": "2. KV cache：少算了历史，为什么结果不应改变（75 分钟） 模型换了执行形态后还是同一个模型吗？ KV Cache MCoreEngine ModelOpt TensorRT-LLM"
+  },
+  {
+    "lesson": 6,
+    "eyebrow": "DEPLOYMENT",
+    "title": "教程 6：模型不断更换执行形态，还是“同一个模型”吗",
+    "section": "3. 动态 batching：同一请求换了同伴，答案能不变吗（75 分钟）",
+    "url": "06-inference-export.html#3-batching75",
+    "text": "3. 动态 batching：同一请求换了同伴，答案能不变吗（75 分钟） 模型换了执行形态后还是同一个模型吗？ KV Cache MCoreEngine ModelOpt TensorRT-LLM"
+  },
+  {
+    "lesson": 6,
+    "eyebrow": "DEPLOYMENT",
+    "title": "教程 6：模型不断更换执行形态，还是“同一个模型”吗",
+    "section": "4. HTTP 层保护的是哪一类正确性（60 分钟）",
+    "url": "06-inference-export.html#4-http-60",
+    "text": "4. HTTP 层保护的是哪一类正确性（60 分钟） 模型换了执行形态后还是同一个模型吗？ KV Cache MCoreEngine ModelOpt TensorRT-LLM"
+  },
+  {
+    "lesson": 6,
+    "eyebrow": "DEPLOYMENT",
+    "title": "教程 6：模型不断更换执行形态，还是“同一个模型”吗",
+    "section": "5. FP8：允许数值近似，但近似到什么程度（90 分钟）",
+    "url": "06-inference-export.html#5-fp890",
+    "text": "5. FP8：允许数值近似，但近似到什么程度（90 分钟） 模型换了执行形态后还是同一个模型吗？ KV Cache MCoreEngine ModelOpt TensorRT-LLM"
+  },
+  {
+    "lesson": 6,
+    "eyebrow": "DEPLOYMENT",
+    "title": "教程 6：模型不断更换执行形态，还是“同一个模型”吗",
+    "section": "6. 权重名字相同，不代表布局相同（75 分钟）",
+    "url": "06-inference-export.html#6-75",
+    "text": "6. 权重名字相同，不代表布局相同（75 分钟） 模型换了执行形态后还是同一个模型吗？ KV Cache MCoreEngine ModelOpt TensorRT-LLM"
+  },
+  {
+    "lesson": 6,
+    "eyebrow": "DEPLOYMENT",
+    "title": "教程 6：模型不断更换执行形态，还是“同一个模型”吗",
+    "section": "7. Engine 能加载之后，还要证明它算的是谁（90 分钟）",
+    "url": "06-inference-export.html#7-engine-90",
+    "text": "7. Engine 能加载之后，还要证明它算的是谁（90 分钟） 模型换了执行形态后还是同一个模型吗？ KV Cache MCoreEngine ModelOpt TensorRT-LLM"
+  },
+  {
+    "lesson": 6,
+    "eyebrow": "DEPLOYMENT",
+    "title": "教程 6：模型不断更换执行形态，还是“同一个模型”吗",
+    "section": "8. 为什么环境版本也是模型语义的一部分（60 分钟）",
+    "url": "06-inference-export.html#8-60",
+    "text": "8. 为什么环境版本也是模型语义的一部分（60 分钟） 模型换了执行形态后还是同一个模型吗？ KV Cache MCoreEngine ModelOpt TensorRT-LLM"
+  },
+  {
+    "lesson": 6,
+    "eyebrow": "DEPLOYMENT",
+    "title": "教程 6：模型不断更换执行形态，还是“同一个模型”吗",
+    "section": "9. 复盘：你现在能独立判断哪一层出了问题（30 分钟）",
+    "url": "06-inference-export.html#9-30",
+    "text": "9. 复盘：你现在能独立判断哪一层出了问题（30 分钟） 模型换了执行形态后还是同一个模型吗？ KV Cache MCoreEngine ModelOpt TensorRT-LLM"
+  }
+]

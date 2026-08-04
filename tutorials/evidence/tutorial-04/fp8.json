@@ -1,0 +1,35 @@
+{
+  "schema_version": 1,
+  "tutorial": "04-model-plugins",
+  "status": "pass",
+  "source_commit": "7ee599a25ca15f042c1087176b73ebddb0566d02",
+  "python": "3.10.12",
+  "gpu": {
+    "name": "NVIDIA GeForce RTX 4090",
+    "capability": [
+      8,
+      9
+    ],
+    "torch": "2.4.0a0+3bcc3cddb5.nv24.07"
+  },
+  "command": [
+    "/workspace/tutorials/labs/common/mcore_lab/model_lab.py",
+    "fp8",
+    "--evidence",
+    "tutorials/evidence/tutorial-04/fp8.json"
+  ],
+  "elapsed_seconds": 0.813,
+  "metrics": {
+    "kind": "fp8",
+    "loss": 0.0509372279047966,
+    "gradient_tensors": 28,
+    "nonzero_gradients": 398755,
+    "transformer_engine_modules": [
+      "TEDotProductAttention",
+      "TELayerNormColumnParallelLinear",
+      "TERowParallelLinear"
+    ],
+    "fp8_recipe": "hybrid"
+  },
+  "artifacts": {}
+}

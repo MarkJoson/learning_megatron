@@ -1,0 +1,11 @@
+datasets==2.20.0
+huggingface-hub==0.23.4
+transformers==4.42.4
+sentencepiece==0.2.0
+flask==3.0.3
+numpy<2
+pytest==8.2.2
+pytest-json-report==1.5.0
+tensorstore==0.1.45
+zarr==2.18.2
+nvidia-modelopt[torch]==0.19.0

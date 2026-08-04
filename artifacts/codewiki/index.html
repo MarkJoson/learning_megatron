@@ -1,0 +1,1037 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>core</title>
+    <script src="https://cdn.jsdelivr.net/npm/mermaid@11.9.0/dist/mermaid.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/marked@11.0.0/marked.min.js"></script>
+    <style>
+        :root {
+            --primary-color: #2563eb;
+            --secondary-color: #f1f5f9;
+            --text-color: #334155;
+            --border-color: #e2e8f0;
+            --hover-color: #f8fafc;
+            --code-bg: #f8fafc;
+        }
+        
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+        
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+            line-height: 1.6;
+            color: var(--text-color);
+            background-color: #ffffff;
+        }
+        
+        .container {
+            display: flex;
+            min-height: 100vh;
+        }
+        
+        .sidebar {
+            width: 320px;
+            background-color: var(--secondary-color);
+            border-right: 1px solid var(--border-color);
+            padding: 20px;
+            overflow-y: auto;
+            position: fixed;
+            height: 100vh;
+        }
+        
+        .content {
+            flex: 1;
+            margin-left: 320px;
+            padding: 40px 60px;
+            max-width: calc(100% - 320px);
+        }
+        
+        .logo {
+            font-size: 20px;
+            font-weight: bold;
+            color: var(--primary-color);
+            margin-bottom: 15px;
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }
+        
+        .repo-link {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            padding: 8px 16px;
+            background: white;
+            color: var(--primary-color);
+            text-decoration: none;
+            border-radius: 8px;
+            font-size: 14px;
+            font-weight: 500;
+            transition: all 0.2s;
+            margin-bottom: 20px;
+            border: 1px solid var(--border-color);
+        }
+        
+        .repo-link:hover {
+            background: var(--hover-color);
+            border-color: var(--primary-color);
+        }
+        
+        .repo-info {
+            margin: 20px 0;
+            padding: 15px;
+            background: #f8fafc;
+            border-radius: 8px;
+            border: 1px solid var(--border-color);
+        }
+        
+        .repo-info h4 {
+            margin: 0 0 10px 0;
+            font-size: 12px;
+            color: #64748b;
+            text-transform: uppercase;
+            letter-spacing: 0.05em;
+        }
+        
+        .info-row {
+            font-size: 11px;
+            color: #475569;
+            line-height: 1.6;
+            margin-bottom: 4px;
+        }
+        
+        .info-row strong {
+            font-weight: 600;
+            min-width: 80px;
+            display: inline-block;
+        }
+        
+        .nav-section {
+            margin-bottom: 20px;
+        }
+        
+        .nav-section h3 {
+            font-size: 12px;
+            font-weight: 600;
+            color: #64748b;
+            text-transform: uppercase;
+            letter-spacing: 0.05em;
+            margin-bottom: 8px;
+            padding: 8px 12px;
+        }
+        
+        .nav-item {
+            display: block;
+            padding: 10px 12px;
+            color: var(--text-color);
+            text-decoration: none;
+            border-radius: 6px;
+            font-size: 14px;
+            transition: all 0.2s ease;
+            margin-bottom: 2px;
+            cursor: pointer;
+        }
+        
+        .nav-item:hover {
+            background-color: white;
+            color: var(--primary-color);
+        }
+        
+        .nav-item.active {
+            background-color: var(--primary-color);
+            color: white;
+        }
+        
+        .nav-subsection {
+            margin-left: 15px;
+            margin-top: 5px;
+        }
+        
+        .nav-subsection .nav-item {
+            font-size: 13px;
+            padding: 8px 12px;
+        }
+        
+        .nav-subsection .nav-subsection {
+            margin-left: 20px;
+        }
+        
+        .nav-subsection .nav-subsection .nav-item {
+            font-size: 12px;
+            padding: 6px 10px;
+        }
+        
+        .markdown-content {
+            max-width: 100%;
+            animation: fadeIn 0.3s ease-in;
+        }
+        
+        @keyframes fadeIn {
+            from { opacity: 0; transform: translateY(10px); }
+            to { opacity: 1; transform: translateY(0); }
+        }
+        
+        .markdown-content h1 {
+            font-size: 2.5rem;
+            font-weight: 700;
+            color: #1e293b;
+            margin-bottom: 1rem;
+            border-bottom: 2px solid var(--border-color);
+            padding-bottom: 0.5rem;
+        }
+        
+        .markdown-content h2 {
+            font-size: 2rem;
+            font-weight: 600;
+            color: #334155;
+            margin-top: 2.5rem;
+            margin-bottom: 1rem;
+            padding-top: 1rem;
+            border-top: 1px solid var(--border-color);
+        }
+        
+        .markdown-content h3 {
+            font-size: 1.5rem;
+            font-weight: 600;
+            color: #475569;
+            margin-top: 2rem;
+            margin-bottom: 0.75rem;
+        }
+        
+        .markdown-content h4 {
+            font-size: 1.25rem;
+            font-weight: 600;
+            color: #475569;
+            margin-top: 1.5rem;
+            margin-bottom: 0.5rem;
+        }
+        
+        .markdown-content p {
+            margin-bottom: 1rem;
+            color: #475569;
+        }
+        
+        .markdown-content ul, .markdown-content ol {
+            margin-bottom: 1rem;
+            padding-left: 2rem;
+        }
+        
+        .markdown-content li {
+            margin-bottom: 0.5rem;
+            color: #475569;
+        }
+        
+        .markdown-content code {
+            background-color: var(--code-bg);
+            padding: 0.2em 0.4em;
+            border-radius: 0.25rem;
+            font-family: 'Fira Code', 'Consolas', 'Monaco', monospace;
+            font-size: 0.9em;
+            color: #e11d48;
+        }
+        
+        .markdown-content pre {
+            background-color: var(--code-bg);
+            border: 1px solid var(--border-color);
+            border-radius: 0.5rem;
+            padding: 1.25rem;
+            overflow-x: auto;
+            margin-bottom: 1.5rem;
+            line-height: 1.5;
+        }
+        
+        .markdown-content pre code {
+            background-color: transparent;
+            padding: 0;
+            color: var(--text-color);
+            font-size: 0.875rem;
+        }
+        
+        .markdown-content blockquote {
+            border-left: 4px solid var(--primary-color);
+            padding-left: 1rem;
+            margin: 1.5rem 0;
+            font-style: italic;
+            color: #64748b;
+            background: var(--hover-color);
+            padding: 1rem 1rem 1rem 1.5rem;
+            border-radius: 0 0.5rem 0.5rem 0;
+        }
+        
+        .markdown-content table {
+            width: 100%;
+            border-collapse: collapse;
+            margin-bottom: 1.5rem;
+            font-size: 0.9rem;
+        }
+        
+        .markdown-content th, .markdown-content td {
+            border: 1px solid var(--border-color);
+            padding: 0.75rem;
+            text-align: left;
+        }
+        
+        .markdown-content th {
+            background-color: var(--secondary-color);
+            font-weight: 600;
+            color: var(--text-color);
+        }
+        
+        .markdown-content tr:hover {
+            background-color: var(--hover-color);
+        }
+        
+        .markdown-content a {
+            color: var(--primary-color);
+            text-decoration: none;
+            border-bottom: 1px solid transparent;
+            transition: border-color 0.2s;
+        }
+        
+        .markdown-content a:hover {
+            border-bottom-color: var(--primary-color);
+        }
+        
+        .markdown-content img {
+            max-width: 100%;
+            height: auto;
+            border-radius: 0.5rem;
+            margin: 1rem 0;
+        }
+        
+        .mermaid {
+            margin: 2rem 0;
+            padding: 1.5rem;
+            background: white;
+            border: 1px solid var(--border-color);
+            border-radius: 0.5rem;
+            overflow-x: auto;
+        }
+        
+        .loading {
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            min-height: 400px;
+            color: #64748b;
+        }
+        
+        .loading-spinner {
+            width: 50px;
+            height: 50px;
+            border: 4px solid var(--secondary-color);
+            border-top-color: var(--primary-color);
+            border-radius: 50%;
+            animation: spin 1s linear infinite;
+            margin-bottom: 1rem;
+        }
+        
+        @keyframes spin {
+            to { transform: rotate(360deg); }
+        }
+        
+        .error {
+            padding: 2rem;
+            background: #fef2f2;
+            border: 1px solid #fecaca;
+            border-radius: 0.5rem;
+            color: #991b1b;
+            margin: 2rem 0;
+        }
+        
+        .error h3 {
+            margin-bottom: 0.5rem;
+        }
+        
+        @media (max-width: 1024px) {
+            .sidebar {
+                width: 100%;
+                position: relative;
+                height: auto;
+                border-right: none;
+                border-bottom: 1px solid var(--border-color);
+            }
+            
+            .content {
+                margin-left: 0;
+                padding: 20px;
+                max-width: 100%;
+            }
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <nav class="sidebar">
+            
+            <div class="logo">📚 core</div>
+            
+            <div class="repo-info" id="repo-info" style="display: block;">
+                <h4>Generation Info</h4>
+                <div id="info-content"><div class="info-row"><strong>Model:</strong> gpt-5.6-sol</div>
+                <div class="info-row"><strong>Generated:</strong> 2026-08-02</div>
+                <div class="info-row"><strong>Commit:</strong> 7ee599a2</div>
+                <div class="info-row"><strong>Components:</strong> 1,793</div>
+                <div class="info-row"><strong>Max Depth:</strong> 3</div></div>
+            </div>
+            
+            <div class="nav-section">
+                <div class="nav-item active" data-file="overview.md">
+                    📄 Overview
+                </div>
+            </div>
+            
+            <div id="navigation"></div>
+        </nav>
+        
+        <main class="content">
+            <div id="loading" class="loading">
+                <div class="loading-spinner"></div>
+                <p>Loading documentation...</p>
+            </div>
+            
+            <div id="content" class="markdown-content" style="display: none;"></div>
+        </main>
+    </div>
+    
+    <script>
+        // Embedded configuration
+        const CONFIG = {};
+        const MODULE_TREE = {
+  "parallel_runtime_configuration": {
+    "path": ".",
+    "components": [
+      "model_parallel_config.py::ModelParallelConfig",
+      "parallel_state.py::RankGenerator",
+      "enums.py::ModelType"
+    ],
+    "children": {}
+  },
+  "model_execution_parameters": {
+    "path": ".",
+    "components": [
+      "inference_params.py::InferenceParams",
+      "packed_seq_params.py::PackedSeqParams"
+    ],
+    "children": {}
+  },
+  "microbatch_scheduling": {
+    "path": "num_microbatches_calculator.py",
+    "components": [
+      "num_microbatches_calculator.py::NumMicroBatchesCalculator",
+      "num_microbatches_calculator.py::ConstantNumMicroBatchesCalculator",
+      "num_microbatches_calculator.py::RampupBatchsizeNumMicroBatchesCalculator"
+    ],
+    "children": {}
+  },
+  "indexed_dataset_storage": {
+    "path": "datasets/indexed_dataset.py",
+    "components": [
+      "datasets/indexed_dataset.py::DType",
+      "datasets/indexed_dataset.py::_BinReader",
+      "datasets/indexed_dataset.py::_FileBinReader",
+      "datasets/indexed_dataset.py::_MMapBinReader",
+      "datasets/indexed_dataset.py::_IndexReader",
+      "datasets/indexed_dataset.py::_IndexWriter",
+      "datasets/indexed_dataset.py::IndexedDataset",
+      "datasets/indexed_dataset.py::IndexedDatasetBuilder"
+    ],
+    "children": {}
+  },
+  "gpt_dataset_pipeline": {
+    "path": "datasets",
+    "components": [
+      "datasets/megatron_tokenizer.py::MegatronTokenizer",
+      "datasets/utils.py::Split",
+      "datasets/megatron_dataset.py::MegatronDataset",
+      "datasets/blended_megatron_dataset_config.py::BlendedMegatronDatasetConfig",
+      "datasets/blended_dataset.py::BlendedDataset",
+      "datasets/blended_megatron_dataset_builder.py::BlendedMegatronDatasetBuilder",
+      "datasets/gpt_dataset.py::GPTDatasetConfig",
+      "datasets/gpt_dataset.py::GPTDataset"
+    ],
+    "children": {}
+  },
+  "distributed_data_parallel": {
+    "path": "distributed",
+    "components": [
+      "distributed/data_parallel_base.py::_BaseDataParallel",
+      "distributed/distributed_data_parallel_config.py::DistributedDataParallelConfig",
+      "distributed/param_and_grad_buffer.py::BufferType",
+      "distributed/param_and_grad_buffer.py::_ParamAndGradBucket",
+      "distributed/param_and_grad_buffer.py::_ParamAndGradBucketGroup",
+      "distributed/param_and_grad_buffer.py::_ParamAndGradBuffer",
+      "distributed/distributed_data_parallel.py::DistributedDataParallel"
+    ],
+    "children": {}
+  },
+  "tensor_parallel_primitives": {
+    "path": "tensor_parallel",
+    "components": [
+      "tensor_parallel/layers.py::LinearWithFrozenWeight",
+      "tensor_parallel/layers.py::LinearWithGradAccumulationAndAsyncCommunication",
+      "tensor_parallel/layers.py::VocabParallelEmbedding",
+      "tensor_parallel/layers.py::ColumnParallelLinear",
+      "tensor_parallel/layers.py::RowParallelLinear",
+      "tensor_parallel/mappings.py::_CopyToModelParallelRegion",
+      "tensor_parallel/mappings.py::_ReduceFromModelParallelRegion",
+      "tensor_parallel/mappings.py::_ScatterToModelParallelRegion",
+      "tensor_parallel/mappings.py::_GatherFromModelParallelRegion",
+      "tensor_parallel/mappings.py::_ScatterToSequenceParallelRegion",
+      "tensor_parallel/mappings.py::_GatherFromSequenceParallelRegion",
+      "tensor_parallel/mappings.py::_ReduceScatterToSequenceParallelRegion",
+      "tensor_parallel/mappings.py::_AllGatherFromTensorParallelRegion",
+      "tensor_parallel/mappings.py::_ReduceScatterToTensorParallelRegion",
+      "tensor_parallel/mappings.py::_AllToAll",
+      "tensor_parallel/cross_entropy.py::_VocabParallelCrossEntropy",
+      "tensor_parallel/cross_entropy.py::VocabParallelCrossEntropy",
+      "tensor_parallel/random.py::CudaRNGStatesTracker",
+      "tensor_parallel/random.py::CheckpointFunction",
+      "tensor_parallel/utils.py::VocabUtility"
+    ],
+    "children": {}
+  },
+  "transformer_core": {
+    "path": "transformer",
+    "components": [
+      "transformer/transformer_config.py::TransformerConfig",
+      "transformer/spec_utils.py::ModuleSpec",
+      "transformer/module.py::MegatronModule",
+      "transformer/module.py::Float16Module",
+      "transformer/enums.py::AttnType",
+      "transformer/enums.py::AttnMaskType",
+      "transformer/identity_op.py::IdentityFuncOp",
+      "transformer/identity_op.py::IdentityOp",
+      "transformer/torch_norm.py::WrappedTorchNorm",
+      "transformer/attention.py::SelfAttentionSubmodules",
+      "transformer/attention.py::CrossAttentionSubmodules",
+      "transformer/attention.py::Attention",
+      "transformer/attention.py::SelfAttention",
+      "transformer/attention.py::CrossAttention",
+      "transformer/dot_product_attention.py::DotProductAttention",
+      "transformer/mlp.py::MLPSubmodules",
+      "transformer/mlp.py::MLP",
+      "transformer/transformer_layer.py::BaseTransformerLayer",
+      "transformer/transformer_layer.py::TransformerLayerSubmodules",
+      "transformer/transformer_layer.py::TransformerLayer",
+      "transformer/transformer_block.py::TransformerBlockSubmodules",
+      "transformer/transformer_block.py::TransformerBlock"
+    ],
+    "children": {
+      "transformer_core_configuration_and_composition": {
+        "components": [
+          "transformer/transformer_config.py::TransformerConfig",
+          "transformer/spec_utils.py::ModuleSpec",
+          "transformer/module.py::MegatronModule",
+          "transformer/module.py::Float16Module",
+          "transformer/enums.py::AttnType",
+          "transformer/enums.py::AttnMaskType",
+          "transformer/identity_op.py::IdentityFuncOp",
+          "transformer/identity_op.py::IdentityOp",
+          "transformer/torch_norm.py::WrappedTorchNorm"
+        ],
+        "children": {}
+      },
+      "transformer_core_attention_and_mlp": {
+        "components": [
+          "transformer/attention.py::SelfAttentionSubmodules",
+          "transformer/attention.py::CrossAttentionSubmodules",
+          "transformer/attention.py::Attention",
+          "transformer/attention.py::SelfAttention",
+          "transformer/attention.py::CrossAttention",
+          "transformer/dot_product_attention.py::DotProductAttention",
+          "transformer/mlp.py::MLPSubmodules",
+          "transformer/mlp.py::MLP"
+        ],
+        "children": {}
+      },
+      "transformer_core_layer_and_block": {
+        "components": [
+          "transformer/transformer_layer.py::BaseTransformerLayer",
+          "transformer/transformer_layer.py::TransformerLayerSubmodules",
+          "transformer/transformer_layer.py::TransformerLayer",
+          "transformer/transformer_block.py::TransformerBlockSubmodules",
+          "transformer/transformer_block.py::TransformerBlock"
+        ],
+        "children": {}
+      }
+    }
+  },
+  "mixture_of_experts": {
+    "path": "transformer/moe",
+    "components": [
+      "transformer/moe/moe_layer.py::BaseMoELayer",
+      "transformer/moe/moe_layer.py::MoESubmodules",
+      "transformer/moe/moe_layer.py::MoELayer",
+      "transformer/moe/router.py::Router",
+      "transformer/moe/router.py::TopKRouter",
+      "transformer/moe/experts.py::SequentialMLP",
+      "transformer/moe/experts.py::GroupedMLP",
+      "transformer/moe/experts.py::TEGroupedMLP",
+      "transformer/moe/token_dispatcher.py::MoETokenDispatcher",
+      "transformer/moe/token_dispatcher.py::MoEAllGatherTokenDispatcher",
+      "transformer/moe/token_dispatcher.py::MoEAlltoAllTokenDispatcher",
+      "transformer/moe/shared_experts.py::SharedExpertMLP",
+      "transformer/moe/moe_utils.py::MoEAuxLossAutoScaler"
+    ],
+    "children": {}
+  },
+  "fused_transformer_operations": {
+    "path": "fusions",
+    "components": [
+      "fusions/fused_bias_gelu.py::GeLUFunction",
+      "fusions/fused_bias_geglu.py::GeGLUFunction",
+      "fusions/fused_bias_geglu.py::BiasGeGLUFunction",
+      "fusions/fused_bias_swiglu.py::SwiGLUFunction",
+      "fusions/fused_bias_swiglu.py::BiasSwiGLUFunction",
+      "fusions/fused_cross_entropy.py::_VocabParallelCrossEntropy",
+      "fusions/fused_layer_norm.py::FusedLayerNorm",
+      "fusions/fused_softmax.py::ScaledSoftmax",
+      "fusions/fused_softmax.py::ScaledMaskedSoftmax",
+      "fusions/fused_softmax.py::ScaledUpperTriangMaskedSoftmax",
+      "fusions/fused_softmax.py::FusedScaleMaskSoftmax"
+    ],
+    "children": {}
+  },
+  "transformer_engine_integration": {
+    "path": "extensions/transformer_engine.py",
+    "components": [
+      "extensions/transformer_engine.py::TEDotProductAttention",
+      "extensions/transformer_engine.py::TENorm",
+      "extensions/transformer_engine.py::TEDelayedScaling",
+      "extensions/transformer_engine.py::TELinear",
+      "extensions/transformer_engine.py::TEColumnParallelLinear",
+      "extensions/transformer_engine.py::TERowParallelLinear",
+      "extensions/transformer_engine.py::TELayerNormColumnParallelLinear",
+      "extensions/transformer_engine.py::TEGroupedLinear",
+      "extensions/transformer_engine.py::TEColumnParallelGroupedLinear",
+      "extensions/transformer_engine.py::TERowParallelGroupedLinear",
+      "extensions/transformer_engine.py::TECudaRNGStatesTracker"
+    ],
+    "children": {}
+  },
+  "gpt_language_model": {
+    "path": "models",
+    "components": [
+      "models/common/language_module/language_module.py::LanguageModule",
+      "models/common/embeddings/language_model_embedding.py::LanguageModelEmbedding",
+      "models/common/embeddings/rotary_pos_embedding.py::RotaryEmbedding",
+      "models/gpt/gpt_model.py::GPTModel"
+    ],
+    "children": {}
+  },
+  "optimization": {
+    "path": ".",
+    "components": [
+      "optimizer/optimizer_config.py::OptimizerConfig",
+      "optimizer/grad_scaler.py::MegatronGradScaler",
+      "optimizer/grad_scaler.py::ConstantGradScaler",
+      "optimizer/grad_scaler.py::DynamicGradScaler",
+      "optimizer/optimizer.py::MegatronOptimizer",
+      "optimizer/optimizer.py::MixedPrecisionOptimizer",
+      "optimizer/optimizer.py::FP32Optimizer",
+      "optimizer/optimizer.py::Float16OptimizerWithFloat16Params",
+      "optimizer/optimizer.py::ProxyDict",
+      "optimizer/optimizer.py::ChainedOptimizer",
+      "optimizer/distrib_optimizer.py::Range",
+      "optimizer/distrib_optimizer.py::DistributedOptimizer",
+      "optimizer_param_scheduler.py::OptimizerParamScheduler"
+    ],
+    "children": {}
+  },
+  "distributed_checkpointing": {
+    "path": "dist_checkpointing",
+    "components": [
+      "dist_checkpointing/core.py::CheckpointingConfig",
+      "dist_checkpointing/mapping.py::ShardedBase",
+      "dist_checkpointing/mapping.py::ShardedTensor",
+      "dist_checkpointing/mapping.py::ShardedObject",
+      "dist_checkpointing/mapping.py::ShardedTensorFactory",
+      "dist_checkpointing/mapping.py::LocalNonpersistentObject",
+      "dist_checkpointing/strategies/base.py::StrategyAction",
+      "dist_checkpointing/strategies/base.py::SaveStrategyBase",
+      "dist_checkpointing/strategies/base.py::LoadStrategyBase",
+      "dist_checkpointing/strategies/base.py::SaveCommonStrategy",
+      "dist_checkpointing/strategies/base.py::LoadCommonStrategy",
+      "dist_checkpointing/strategies/base.py::SaveShardedStrategy",
+      "dist_checkpointing/strategies/base.py::AsyncSaveShardedStrategy",
+      "dist_checkpointing/strategies/base.py::LoadShardedStrategy",
+      "dist_checkpointing/strategies/common.py::TorchCommonSaveStrategy",
+      "dist_checkpointing/strategies/common.py::TorchCommonLoadStrategy",
+      "dist_checkpointing/strategies/torch.py::MCoreSavePlan",
+      "dist_checkpointing/strategies/torch.py::MCoreSavePlanner",
+      "dist_checkpointing/strategies/torch.py::MCoreLoadPlanner",
+      "dist_checkpointing/strategies/torch.py::TorchDistSaveShardedStrategy",
+      "dist_checkpointing/strategies/torch.py::TorchDistLoadShardedStrategy",
+      "dist_checkpointing/strategies/async_utils.py::AsyncRequest",
+      "dist_checkpointing/strategies/async_utils.py::_ActiveAsyncRequest",
+      "dist_checkpointing/strategies/async_utils.py::AsyncCallsQueue",
+      "dist_checkpointing/strategies/async_utils.py::DistributedAsyncCaller",
+      "dist_checkpointing/strategies/filesystem_async.py::FileSystemWriterAsync",
+      "dist_checkpointing/strategies/fully_parallel.py::FullyParallelSaveStrategyWrapper",
+      "dist_checkpointing/strategies/fully_parallel.py::FullyParallelLoadStrategyWrapper",
+      "dist_checkpointing/exchange_utils.py::ShardDistribution",
+      "dist_checkpointing/strategies/resharding.py::TensorReformulationMetadata",
+      "dist_checkpointing/validation.py::StrictHandling"
+    ],
+    "children": {
+      "distributed_checkpointing_mapping_and_validation": {
+        "components": [
+          "dist_checkpointing/core.py::CheckpointingConfig",
+          "dist_checkpointing/mapping.py::ShardedBase",
+          "dist_checkpointing/mapping.py::ShardedTensor",
+          "dist_checkpointing/mapping.py::ShardedObject",
+          "dist_checkpointing/mapping.py::ShardedTensorFactory",
+          "dist_checkpointing/mapping.py::LocalNonpersistentObject",
+          "dist_checkpointing/validation.py::StrictHandling"
+        ],
+        "children": {}
+      },
+      "distributed_checkpointing_strategy_and_torch_backend": {
+        "components": [
+          "dist_checkpointing/strategies/base.py::StrategyAction",
+          "dist_checkpointing/strategies/base.py::SaveStrategyBase",
+          "dist_checkpointing/strategies/base.py::LoadStrategyBase",
+          "dist_checkpointing/strategies/base.py::SaveCommonStrategy",
+          "dist_checkpointing/strategies/base.py::LoadCommonStrategy",
+          "dist_checkpointing/strategies/base.py::SaveShardedStrategy",
+          "dist_checkpointing/strategies/base.py::AsyncSaveShardedStrategy",
+          "dist_checkpointing/strategies/base.py::LoadShardedStrategy",
+          "dist_checkpointing/strategies/common.py::TorchCommonSaveStrategy",
+          "dist_checkpointing/strategies/common.py::TorchCommonLoadStrategy",
+          "dist_checkpointing/strategies/torch.py::MCoreSavePlan",
+          "dist_checkpointing/strategies/torch.py::MCoreSavePlanner",
+          "dist_checkpointing/strategies/torch.py::MCoreLoadPlanner",
+          "dist_checkpointing/strategies/torch.py::TorchDistSaveShardedStrategy",
+          "dist_checkpointing/strategies/torch.py::TorchDistLoadShardedStrategy"
+        ],
+        "children": {
+          "distributed_checkpointing_strategy_and_torch_backend_distributed_checkpointing_mapping_and_validation": {
+            "components": [
+              "dist_checkpointing/core.py::CheckpointingConfig",
+              "dist_checkpointing/mapping.py::ShardedBase",
+              "dist_checkpointing/mapping.py::ShardedTensor",
+              "dist_checkpointing/mapping.py::ShardedObject",
+              "dist_checkpointing/mapping.py::ShardedTensorFactory",
+              "dist_checkpointing/mapping.py::LocalNonpersistentObject",
+              "dist_checkpointing/validation.py::StrictHandling"
+            ],
+            "children": {}
+          }
+        }
+      },
+      "distributed_checkpointing_async_io": {
+        "components": [
+          "dist_checkpointing/strategies/async_utils.py::AsyncRequest",
+          "dist_checkpointing/strategies/async_utils.py::_ActiveAsyncRequest",
+          "dist_checkpointing/strategies/async_utils.py::AsyncCallsQueue",
+          "dist_checkpointing/strategies/async_utils.py::DistributedAsyncCaller",
+          "dist_checkpointing/strategies/filesystem_async.py::FileSystemWriterAsync"
+        ],
+        "children": {}
+      },
+      "distributed_checkpointing_fully_parallel_and_resharding": {
+        "components": [
+          "dist_checkpointing/strategies/fully_parallel.py::FullyParallelSaveStrategyWrapper",
+          "dist_checkpointing/strategies/fully_parallel.py::FullyParallelLoadStrategyWrapper",
+          "dist_checkpointing/exchange_utils.py::ShardDistribution",
+          "dist_checkpointing/strategies/resharding.py::TensorReformulationMetadata"
+        ],
+        "children": {}
+      }
+    }
+  }
+};
+        const METADATA = {
+  "generation_info": {
+    "timestamp": "2026-08-02T14:29:37.534277",
+    "main_model": "gpt-5.6-sol",
+    "generator_version": "1.0.1",
+    "repo_path": "/home/robomaster/Research/LearningMegatron/Megatron-LM/megatron/core",
+    "commit_id": "7ee599a25ca15f042c1087176b73ebddb0566d02"
+  },
+  "statistics": {
+    "total_components": 1793,
+    "leaf_nodes": 268,
+    "max_depth": 3
+  },
+  "files_generated": [
+    "overview.md",
+    "module_tree.json",
+    "first_module_tree.json",
+    "optimization.md",
+    "distributed_data_parallel.md",
+    "transformer_core.md",
+    "optimization_optimizer_core.md",
+    "optimization_distributed_optimizer_buffers.md",
+    "distributed_checkpointing_fully_parallel_and_resharding.md",
+    "gpt_dataset_pipeline.md",
+    "mixture_of_experts_token_dispatch.md",
+    "parallel_runtime_configuration.md",
+    "mixture_of_experts_expert_compute.md",
+    "indexed_dataset_storage.md",
+    "optimization_distributed_optimizer_sharding.md",
+    "distributed_checkpointing.md",
+    "gpt_language_model.md",
+    "transformer_core_layer_and_block.md",
+    "mixture_of_experts_routing.md",
+    "fused_transformer_operations.md",
+    "transformer_core_attention_and_mlp.md",
+    "distributed_checkpointing_mapping_and_validation.md",
+    "mixture_of_experts.md",
+    "transformer_engine_integration.md",
+    "distributed_checkpointing_strategy_and_torch_backend.md",
+    "distributed_checkpointing_async_io.md",
+    "optimization_distributed_optimizer.md",
+    "tensor_parallel_primitives.md",
+    "microbatch_scheduling.md",
+    "model_execution_parameters.md",
+    "transformer_core_configuration_and_composition.md"
+  ]
+};
+        const DOCS_BASE_PATH = '';
+        
+        // Initialize marked with options
+        marked.setOptions({
+            breaks: true,
+            gfm: true,
+            headerIds: true,
+            mangle: false
+        });
+        
+        // Initialize mermaid
+        mermaid.initialize({
+            startOnLoad: false,
+            theme: 'default',
+            themeVariables: {
+                primaryColor: '#2563eb',
+                primaryTextColor: '#334155',
+                primaryBorderColor: '#e2e8f0',
+                lineColor: '#64748b',
+                secondaryColor: '#f1f5f9',
+                tertiaryColor: '#f8fafc'
+            },
+            flowchart: { htmlLabels: true, curve: 'basis' },
+            sequence: { mirrorActors: true, useMaxWidth: true }
+        });
+        
+        // Initialize on page load
+        document.addEventListener('DOMContentLoaded', function() {
+            if (MODULE_TREE) {
+                buildNavigation();
+            }
+            
+            // Load overview by default
+            loadDocument('overview.md');
+        });
+        
+        function buildNavigation() {
+            const nav = document.getElementById('navigation');
+            let html = '';
+            
+            for (const [key, data] of Object.entries(MODULE_TREE)) {
+                html += buildNavItem(key, data, 0);
+            }
+            
+            nav.innerHTML = html;
+            
+            // Add click handlers
+            document.querySelectorAll('.nav-item').forEach(item => {
+                item.addEventListener('click', function(e) {
+                    e.preventDefault();
+                    const file = this.getAttribute('data-file');
+                    if (file) {
+                        loadDocument(file);
+                        
+                        // Update active state
+                        document.querySelectorAll('.nav-item').forEach(i => i.classList.remove('active'));
+                        this.classList.add('active');
+                    }
+                });
+            });
+        }
+        
+        function buildNavItem(key, data, depth) {
+            const indentClass = depth > 0 ? 'nav-subsection' : 'nav-section';
+            const fileName = `${key}.md`;
+            
+            let html = `<div class="${indentClass}">`;
+            
+            if (data.components && data.components.length > 0) {
+                html += `<div class="nav-item" data-file="${fileName}">
+                    ${formatNavTitle(key)}
+                </div>`;
+            } else if (depth === 0) {
+                html += `<h3>${formatNavTitle(key)}</h3>`;
+            } else {
+                html += `<div class="nav-item" data-file="${fileName}">
+                    ${formatNavTitle(key)}
+                </div>`;
+            }
+            
+            if (data.children) {
+                for (const [childKey, childData] of Object.entries(data.children)) {
+                    html += buildNavItem(childKey, childData, depth + 1);
+                }
+            }
+            
+            html += '</div>';
+            return html;
+        }
+        
+        function formatNavTitle(key) {
+            return key
+                .replace(/_/g, ' ')
+                .split(' ')
+                .map(word => word.charAt(0).toUpperCase() + word.slice(1))
+                .join(' ');
+        }
+        
+        async function loadDocument(filename) {
+            const loading = document.getElementById('loading');
+            const content = document.getElementById('content');
+            
+            loading.style.display = 'flex';
+            content.style.display = 'none';
+            
+            try {
+                const docPath = DOCS_BASE_PATH ? `${DOCS_BASE_PATH}/${filename}` : filename;
+                const response = await fetch(docPath);
+                if (!response.ok) {
+                    throw new Error(`Failed to load ${filename}`);
+                }
+                
+                const markdown = await response.text();
+                const html = await renderMarkdown(markdown);
+                
+                content.innerHTML = html;
+                loading.style.display = 'none';
+                content.style.display = 'block';
+                
+                // Render mermaid diagrams
+                await renderMermaidDiagrams();
+                
+                // Add click handlers for internal markdown links
+                setupMarkdownLinks();
+                
+                // Scroll to top
+                window.scrollTo(0, 0);
+                
+            } catch (error) {
+                console.error('Error loading document:', error);
+                showError(`Failed to load document: ${filename}`);
+            }
+        }
+        
+        function setupMarkdownLinks() {
+            // Use event delegation to intercept all link clicks in markdown content
+            const content = document.getElementById('content');
+            
+            // Remove any existing listener to avoid duplicates
+            const oldListener = content._markdownLinkListener;
+            if (oldListener) {
+                content.removeEventListener('click', oldListener);
+            }
+            
+            // Create new listener
+            const listener = function(e) {
+                // Find the closest anchor tag
+                const link = e.target.closest('a');
+                if (!link) return;
+                
+                const href = link.getAttribute('href');
+                if (!href) return;
+                
+                // Check if it's a markdown file link (ends with .md or .MD)
+                // Also handle cases with anchors like "file.md#section"
+                const mdMatch = href.match(/([^\/]*\.md(?:#.*)?$)/i);
+                if (mdMatch) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    
+                    // Extract filename without anchor
+                    const fullMatch = mdMatch[1];
+                    const filename = fullMatch.split('#')[0];
+                    
+                    // Load the document
+                    loadDocument(filename);
+                    
+                    // Update active state in sidebar
+                    document.querySelectorAll('.nav-item').forEach(item => {
+                        if (item.getAttribute('data-file') === filename) {
+                            document.querySelectorAll('.nav-item').forEach(i => i.classList.remove('active'));
+                            item.classList.add('active');
+                        }
+                    });
+                }
+            };
+            
+            // Store listener reference for cleanup
+            content._markdownLinkListener = listener;
+            
+            // Attach listener
+            content.addEventListener('click', listener);
+        }
+        
+        async function renderMarkdown(markdown) {
+            // Convert markdown to HTML using marked
+            let html = marked.parse(markdown);
+            
+            // Process mermaid code blocks
+            html = html.replace(
+                /<pre><code class="language-mermaid">([\s\S]*?)<\/code><\/pre>/g,
+                (match, code) => {
+                    const decodedCode = code
+                        .replace(/&lt;/g, '<')
+                        .replace(/&gt;/g, '>')
+                        .replace(/&amp;/g, '&')
+                        .replace(/&quot;/g, '"')
+                        .replace(/&#39;/g, "'");
+                    return `<div class="mermaid">${decodedCode}</div>`;
+                }
+            );
+            
+            return html;
+        }
+        
+        async function renderMermaidDiagrams() {
+            const mermaidElements = document.querySelectorAll('.mermaid');
+            
+            for (let i = 0; i < mermaidElements.length; i++) {
+                const element = mermaidElements[i];
+                const id = `mermaid-${Date.now()}-${i}`;
+                element.id = id;
+                
+                try {
+                    const { svg } = await mermaid.render(id + '-svg', element.textContent);
+                    element.innerHTML = svg;
+                } catch (error) {
+                    console.error('Mermaid rendering error:', error);
+                    element.innerHTML = `<pre>Error rendering diagram:\n${element.textContent}</pre>`;
+                }
+            }
+        }
+        
+        function showError(message) {
+            const loading = document.getElementById('loading');
+            const content = document.getElementById('content');
+            
+            loading.style.display = 'none';
+            content.style.display = 'block';
+            content.innerHTML = `
+                <div class="error">
+                    <h3>⚠️ Error</h3>
+                    <p>${message}</p>
+                </div>
+            `;
+        }
+    </script>
+</body>
+</html>
+

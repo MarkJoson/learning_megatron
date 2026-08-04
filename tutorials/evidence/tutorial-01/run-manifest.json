@@ -1,0 +1,34 @@
+{
+  "schema_version": 1,
+  "tutorial": "01-data-product",
+  "status": "pass",
+  "source_commit": "7ee599a25ca15f042c1087176b73ebddb0566d02",
+  "python": "3.10.12",
+  "gpu": {
+    "name": "NVIDIA GeForce RTX 4090",
+    "capability": [
+      8,
+      9
+    ],
+    "torch": "2.4.0a0+3bcc3cddb5.nv24.07"
+  },
+  "command": [
+    "/workspace/tutorials/labs/common/mcore_lab/data.py",
+    "--data-dir",
+    "tutorials/data/wiki-zh",
+    "verify",
+    "--evidence",
+    "tutorials/evidence/tutorial-01/run-manifest.json"
+  ],
+  "elapsed_seconds": 0.146,
+  "metrics": {
+    "documents": 4096,
+    "tokens": 14412326,
+    "vocab_size": 8000,
+    "first_document_tokens": 844
+  },
+  "artifacts": {
+    "tutorials/data/wiki-zh/manifest.json": "3a7c2a9287d33abe91384e791a92f9911c5fab25c97b1af9f9c4216f87fb4614",
+    "tutorials/data/wiki-zh/wikipedia_zh_text_document.idx": "557a5dee296c5c0da7bc3f75e6882d4ab2133706e0f88c9188880ef761f2af0a"
+  }
+}

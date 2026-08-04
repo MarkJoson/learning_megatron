@@ -1,0 +1,10 @@
+# MCore core_v0.10.0 was released in February 2025.  Triton 25.01 is the
+# matching immutable NVIDIA stack and contains TensorRT-LLM 0.17.0.
+ARG BASE_IMAGE=nvcr.io/nvidia/tritonserver:25.01-trtllm-python-py3
+FROM ${BASE_IMAGE}
+
+ENV PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONPATH=/workspace/Megatron-LM:/workspace/tutorials/labs/common
+
+WORKDIR /workspace
